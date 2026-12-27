@@ -55,20 +55,37 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    // FORK: Route temporary volume pill through its own isolated renderer when center pill is disabled.
+    if i == Island::Pill && volume_pill_active(st) {
+        return volume_pill_size(st, sh);
+    }
     let h = if i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
 }
 pub fn pill_height(st: &State) -> f32 {
+    // FORK: Standalone volume pill matches normal island height H.
+    if volume_pill_active(st) {
+        return H;
+    }
     match st.pill() {
         Pill::Toast => 62.0,
         _ => PILL_H,
     }
 }
+// FORK: Join Apps and Status into one seamless pill when center pill and standalone volume pill are both off.
+pub fn joined(st: &State) -> bool {
+    !st.cfg.bar.show_center_pill && !volume_pill_active(st)
+}
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
+    // FORK: Draw isolated volume pill without attaching Home click action.
+    if i == Island::Pill && volume_pill_active(st) {
+        volume_pill_flow(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st);
+        return;
+    }
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
@@ -265,60 +282,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let day = Date::of(st.now);
     match i {
         Island::Pill => return pill(f, st),
-        Island::Apps => return apps(f, st, ctx),
-        Island::Tray => return tray(f, st, ctx),
-        Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
-        Island::Status => {
-            f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                // The clickable area goes under what is drawn, so reserve it first.
-                f.gap(9.0);
-                draw(f);
-                f.gap(9.0);
-                let r = rect(from, 4.0, f.x - from, f.h - 8.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                }
-            };
-            if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                    f.gap(5.0);
-                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
-                });
+        Island::Apps => {
+            apps(f, st, ctx);
+            // FORK: Render Status directly inside the Apps pill with a subtle divider when joined.
+            if joined(st) {
+                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, 10.0, 1.0, r.h - 20.0), 0.5, c.line));
+                status(f, st, day);
             }
-            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13.0, c.warn);
-                    f.gap(7.0);
-                }
-                if !st.in_use.camera.is_empty() {
-                    f.icon(g::CAMERA, 13.0, c.good);
-                    f.gap(7.0);
-                }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
-                f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
-                    f.gap(8.0);
-                    f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
-                    f.gap(3.0);
-                    f.sized(&smooth_core::i18n::percent(b.percent), "88%", 12.5, 400, c.dim);
-                }
-            });
-            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-                f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
-            });
-            f.gap(6.0);
             return;
         }
+        Island::Tray => return tray(f, st, ctx),
+        Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::Status => return status(f, st, day),
         _ => {}
     }
     f.gap(10.0);
@@ -464,7 +439,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         let a = r.center(36.0, 32.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
         let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-        s.alt = Act::Open(What::Menu(Menu::Power));
+        // FORK: Open Windows 11-style Win+X menu on Start button right-click.
+        s.alt = Act::Open(What::Menu(Menu::Start));
         s.pic = Some(START.into());
     });
     let tasks = st.tasks_on(ctx.monitor);
@@ -514,6 +490,59 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     f.gap(5.0);
+}
+
+// FORK: Extracted Status content so it can render either standalone or joined inside Apps.
+fn status(f: &mut Flow, st: &State, day: Date) {
+    let c = f.c;
+    f.gap(6.0);
+    let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+        let from = f.x;
+        // The clickable area goes under what is drawn, so reserve it first.
+        f.gap(9.0);
+        draw(f);
+        f.gap(9.0);
+        let r = rect(from, 4.0, f.x - from, f.h - 8.0);
+        if let Some(ui) = &mut f.ui {
+            let s = ui.spot(r, label, 16.0, act);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.detail = detail;
+        }
+    };
+    if let Some(w) = &st.weather {
+        chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+            f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+            f.gap(5.0);
+            f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+        });
+    }
+    let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
+    chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+        if !st.in_use.microphone.is_empty() {
+            f.icon(g::MIC, 13.0, c.warn);
+            f.gap(7.0);
+        }
+        if !st.in_use.camera.is_empty() {
+            f.icon(g::CAMERA, 13.0, c.good);
+            f.gap(7.0);
+        }
+        f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
+        f.gap(8.0);
+        f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
+        if let Some(b) = &st.battery {
+            f.gap(8.0);
+            f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+            f.gap(3.0);
+            f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
+        }
+    });
+    let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
+    chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+        f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+        f.gap(7.0);
+        f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+    });
+    f.gap(6.0);
 }
 
 /// What an agent is up to.
@@ -767,6 +796,34 @@ pub fn code(ui: &mut Ui) {
     let b = a.cut_bottom(38.0);
     let (gl, l) = if k.copied { (g::CHECK, tr("Copied")) } else { (g::COPY, tr("Copy")) };
     ui.button(b, Some(gl), l, if k.copied { Kind::Normal } else { Kind::Primary }, Act::CopyCode);
+}
+
+// FORK: Separate center volume pill used only when show_center_pill is false.
+// Matches the height (H) of the other islands and leaves upstream Pill untouched when enabled.
+pub fn volume_pill_active(st: &State) -> bool {
+    !st.cfg.bar.show_center_pill && st.volume_until.is_some_and(|t| t > std::time::Instant::now())
+}
+
+fn volume_pill_flow(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+    f.gap(14.0);
+    f.icon(volume_glyph(st), 15.0, c.text);
+    f.gap(10.0);
+    f.add(120.0, |ui, r| {
+        let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
+        ui.p.fill(b, 3.0, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+    });
+    f.gap(10.0);
+    f.sized(&percent(v), "100%", 13.0, 600, c.text);
+    f.gap(14.0);
+}
+
+pub fn volume_pill_size(st: &State, sh: &Shared) -> (f32, f32) {
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H };
+    volume_pill_flow(&mut f, st);
+    (f.x.ceil(), H)
 }
 
 #[cfg(test)]

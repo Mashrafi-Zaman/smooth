@@ -27,6 +27,23 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     out
 }
 
+// FORK: Two-island row layout: anchor `left` to `margin` and `right` to `width - margin`.
+pub fn split_row<K: Copy>(left: &[Item<K>], right: &[Item<K>], width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let mut out = Vec::with_capacity(left.len() + right.len());
+    let mut x = margin;
+    for i in left {
+        out.push(Placed { kind: i.kind, x, w: i.w });
+        x += i.w + gap;
+    }
+    let right_total = if right.is_empty() { 0.0 } else { right.iter().map(|i| i.w + gap).sum::<f32>() - gap };
+    let mut x = (width - margin - right_total).round();
+    for i in right {
+        out.push(Placed { kind: i.kind, x, w: i.w });
+        x += i.w + gap;
+    }
+    out
+}
+
 /// One island of a row takes a different width and the others make room for it. `hold` says which
 /// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
@@ -182,5 +199,11 @@ mod tests {
         assert_eq!(b, (400, 420, 1120, 660));
         assert!(b.2 < 1920 && b.3 < 1080);
         assert_eq!(input_bounds(&[(-40, 1030, 2000, 1120, 18)], 1920, 1080), (0, 1030, 1920, 50));
+    }
+    // FORK: Verify two-island split row anchors left and right groups to screen margins.
+    #[test]
+    fn split_row_anchors_both_edges() {
+        let p = split_row(&[it('a', 300.0)], &[it('m', 100.0), it('s', 200.0)], 1920.0, 8.0, 8.0);
+        assert_eq!(p, vec![Placed { kind: 'a', x: 8.0, w: 300.0 }, Placed { kind: 'm', x: 1604.0, w: 100.0 }, Placed { kind: 's', x: 1712.0, w: 200.0 }]);
     }
 }

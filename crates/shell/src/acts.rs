@@ -87,6 +87,11 @@ impl App {
                 }
                 self.set(|c| c.bar.start_pins = Some(v));
             }
+            // FORK: Switch into or out of a Start menu subfolder in the Win11 layout.
+            Act::StartFolder(folder) => {
+                self.st.start_folder = folder;
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -330,6 +335,52 @@ impl App {
                 let _ = self.to.power.send(power::Pick::Plan(id));
                 self.dirty |= topic::POWER;
             }
+            // FORK: Toggle Windows Energy Saver immediately (AC & DC) without opening Settings.
+            Act::EnergySaver(on) => {
+                power::set_energy_saver(on);
+                self.st.energy_saver = power::energy_saver();
+                self.st.battery = power::battery();
+                self.dirty |= topic::POWER;
+            }
+            // FORK: Toggle Windows Night Light directly; fall back to Settings only if the state key is missing.
+            Act::NightLight => {
+                let next = !self.st.night_light.unwrap_or(false);
+                if power::set_night_light(next) {
+                    self.st.night_light = Some(next);
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.expect();
+                    self.close(false);
+                    util::thread("open", || {
+                        util::open("ms-settings:nightlight");
+                    });
+                }
+            }
+            // FORK: Enable or disable persistent elevated launch via a HighestAvailable logon task.
+            Act::AdminMode(on) => {
+                self.set(|c| {
+                    c.general.run_as_admin = on;
+                    c.general.admin_prompted = true;
+                });
+                if on {
+                    if crate::install::is_admin() {
+                        if let Err(e) = crate::install::register_admin_task(&std::env::current_exe().unwrap_or_default()) {
+                            self.say(tr("That did not work"), &e.message());
+                        }
+                    } else if crate::install::relaunch_elevated("--enable-admin") {
+                        self.quit();
+                        return;
+                    }
+                } else {
+                    crate::install::remove_admin_task();
+                    if self.st.autostart {
+                        let _ = crate::install::set_autostart(true, false);
+                    }
+                }
+                self.st.is_admin = crate::install::is_admin();
+                self.st.autostart = crate::install::autostart();
+                self.dirty |= topic::VIEW;
+            }
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
@@ -360,6 +411,14 @@ impl App {
                     util::open(&u);
                 });
             }
+            // FORK: Launch an elevated executable (e.g. Windows PowerShell (Admin)).
+            Act::RunAdmin(cmd) => {
+                self.expect();
+                self.close(false);
+                util::thread("run-admin", move || {
+                    util::run(&cmd, "", true);
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -378,7 +437,7 @@ impl App {
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
-                if let Err(e) = crate::install::set_autostart(on) {
+                if let Err(e) = crate::install::set_autostart(on, self.st.cfg.general.run_as_admin) {
                     self.say(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();

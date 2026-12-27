@@ -261,6 +261,10 @@ impl App {
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
+        // FORK: Initialize live Energy saver, Night light, and elevation state.
+        st.energy_saver = power::energy_saver();
+        st.night_light = power::night_light();
+        st.is_admin = crate::install::is_admin();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         let to = Services {
@@ -578,6 +582,10 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                // FORK: Clear expired volume pill timer so the standalone volume pill hides cleanly.
+                if self.st.volume_until.is_some_and(|t| t <= now) {
+                    self.st.volume_until = None;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -1543,7 +1551,12 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        let vol = st.volume_until.is_some_and(|t| t > now);
+        // FORK: When center pill is disabled, only the temporary volume pill wakes the hidden bar.
+        if !st.cfg.bar.show_center_pill {
+            return vol;
+        }
+        vol || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1573,8 +1586,10 @@ impl App {
     fn power(&mut self) -> bool {
         let before = self.st.battery;
         let b = power::battery();
-        if b != before {
+        let es = power::energy_saver();
+        if b != before || es != self.st.energy_saver {
             self.st.battery = b;
+            self.st.energy_saver = es;
             self.dirty |= topic::POWER;
         }
         power_source_changed(before, b)
@@ -1629,20 +1644,22 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
+            // FORK: Anchor Start to Apps and Home to Status (date/clock) when the center pill is hidden.
+            What::Start if self.st.cfg.bar.floating_panels || !self.st.cfg.bar.show_center_pill => Island::Apps,
+            What::Home if !self.st.cfg.bar.show_center_pill => Island::Status,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if !self.st.cfg.bar.floating_panels && crate::overlay::grows_from(&self.st, &what).is_some() {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
+            let bar = s.surface(Slot::Bar(island)).or_else(|| if crate::views::bar::joined(&self.st) { s.surface(Slot::Bar(Island::Apps)) } else { s.surface(Slot::Bar(Island::Pill)) })?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
-            Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
+            Some(s.in_overlay(bar, button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y))))
         });
         if self.game && matches!(what, What::Start | What::Switcher) {
             if let Some(screen) = self.screen(monitor) {
@@ -1696,6 +1713,8 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                // FORK: Reset expanded subfolder when reopening Start.
+                self.st.start_folder = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -1711,6 +1730,9 @@ impl App {
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
+                // FORK: Refresh Energy saver and Night light states when opening Quick settings.
+                self.st.energy_saver = power::energy_saver();
+                self.st.night_light = power::night_light();
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
@@ -1740,6 +1762,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
+                self.st.is_admin = crate::install::is_admin();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}
@@ -2124,7 +2147,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.size != now.bar.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.

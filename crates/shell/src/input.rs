@@ -399,8 +399,10 @@ impl App {
     }
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
+        let ov_scale = self.screens[n].scale;
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
-            s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
+            let k = ov_scale / s.scale;
+            s.page.press(cx, place, at.map(|(x, y)| (x * k - s.rect.x, y * k - s.rect.y)))?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                 Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                 None => Ok(()),
@@ -563,16 +565,18 @@ impl App {
     fn drag_app(&mut self, n: usize, x: f32) {
         let Grab::App(id, _) = &self.grab else { return };
         let id = id.clone();
-        let scale = self.screens[n].scale;
+        let ov_scale = self.screens[n].scale;
+        let bar_scale = self.screens[n].bar_scale;
+        let sx = x * ov_scale / bar_scale;
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| {
             s.page.held = Some(id.clone());
-            s.page.carry(&id, x - s.rect.x, scale)
+            s.page.carry(&id, sx - s.rect.x, s.scale)
         });
         // The others make room.
         let Some(s) = self.screens[n].surface(Slot::Bar(Island::Apps)) else { return };
         let centres: Vec<(String, f32)> = s.page.out.spots.iter().filter_map(|p| Some((p.drag.clone()?, p.r.cx() + s.rect.x))).collect();
         let Some(from) = centres.iter().position(|c| c.0 == id) else { return };
-        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, x);
+        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, sx);
         if to != from {
             let place = |st: &State, k: &str| st.order.iter().position(|o| o == k);
             if let (Some(a), Some(b)) = (place(&self.st, &id), place(&self.st, &centres[to].0)) {
@@ -593,7 +597,8 @@ impl App {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
         // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        let ov = &self.screens[n];
+        let next = ov.bar.iter().filter(|b| b.0 != i && ov.in_overlay(&b.1, b.1.rect).cx() > x).min_by(|a, b| ov.in_overlay(&a.1, a.1.rect).x.total_cmp(&ov.in_overlay(&b.1, b.1.rect).x)).map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
@@ -811,6 +816,11 @@ impl App {
                         self.forget_password();
                         self.dirty |= topic::VIEW;
                     }
+                    // FORK: Escape inside an open Win11 Start subfolder returns to the All apps list first.
+                    _ if self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => {
+                        self.st.start_folder = None;
+                        self.dirty |= topic::VIEW | topic::SEARCH;
+                    }
                     _ => self.close(true),
                 }
                 return;
@@ -1013,8 +1023,8 @@ impl App {
         if self.st.field.is_some() {
             if let Some((n, slot)) = self.front() {
                 let s = &self.screens[n];
-                if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
-                    let r = crate::surface::px(r, s.scale);
+                if let Some((r, sk)) = s.surface(slot).and_then(|f| Some((f.page.caret()?.offset(f.rect.x, f.rect.y), f.scale))) {
+                    let r = crate::surface::px(r, sk);
                     win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                 }
             }

@@ -23,6 +23,8 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
         Page::Home => (g::HOME, tr("Home panel")),
+        // FORK: Dedicated Quick settings customization page.
+        Page::Quick => (g::WIFI[4], tr("Quick settings")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
@@ -124,6 +126,29 @@ impl List<'_, '_, '_> {
             self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
         }
     }
+    // FORK: Toggle row with optional up/down reorder buttons to the left of the switch.
+    #[allow(clippy::too_many_arguments)]
+    fn order_toggle(&mut self, title: &str, on: bool, idx: Option<(usize, usize)>, toggle: Change, up: Change, down: Change) {
+        let ctl = if idx.is_some() { 112.0 } else { 44.0 };
+        let Some(r) = self.card(title, "", ctl) else { return };
+        self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, Act::Set(toggle));
+        if let Some((i, len)) = idx {
+            let down_r = rect(r.right() - ROW_PAD - 42.0 - 10.0 - 28.0, r.cy() - 14.0, 28.0, 28.0);
+            let up_r = rect(down_r.x - 30.0, r.cy() - 14.0, 28.0, 28.0);
+            if i > 0 {
+                self.ui.icon_button(up_r, g::UP, tr("Move up"), Act::Set(up)).detail = title.into();
+            } else {
+                self.ui.p.icon(g::UP, up_r, 15.0, self.ui.c.faint.alpha(0.35));
+                self.ui.spot(up_r, "", up_r.h / 2.0, Act::None).glow = None;
+            }
+            if i + 1 < len {
+                self.ui.icon_button(down_r, g::DOWN, tr("Move down"), Act::Set(down)).detail = title.into();
+            } else {
+                self.ui.p.icon(g::DOWN, down_r, 15.0, self.ui.c.faint.alpha(0.35));
+                self.ui.spot(down_r, "", down_r.h / 2.0, Act::None).glow = None;
+            }
+        }
+    }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
@@ -195,6 +220,29 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
+// FORK: Display labels for Quick settings customization rows.
+fn quick_wide_name(w: QuickWide) -> &'static str {
+    match w {
+        QuickWide::Wifi => "Wi-Fi",
+        QuickWide::Bluetooth => "Bluetooth",
+        QuickWide::Sound => tr("Sound"),
+        QuickWide::Power => tr("Power"),
+    }
+}
+
+fn quick_tile_name(t: QuickTile) -> &'static str {
+    match t {
+        QuickTile::Quiet => tr("Quiet"),
+        QuickTile::Focus => tr("Focus"),
+        QuickTile::Theme => tr("Theme"),
+        QuickTile::Screenshot => tr("Screenshot"),
+        QuickTile::Picker => tr("Colour picker"),
+        QuickTile::NightLight => tr("Night light"),
+        QuickTile::Cast => tr("Cast"),
+        QuickTile::Accessibility => tr("Accessibility"),
+    }
+}
+
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -206,11 +254,28 @@ fn rows(l: &mut List, p: Page) {
             let widest = all.iter().map(|l| l.name()).chain([tr("Auto")]).map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
             l.select(tr("Language"), "", label, widest, Menu::Language);
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
-            l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
+            // FORK: Separate size controls for panels/menus vs. the bar islands.
+            l.pick(
+                tr("Size"),
+                tr("Panels and menus"),
+                picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            );
+            l.pick(
+                tr("Bar size"),
+                tr("Taskbar islands"),
+                picks!(cfg.bar.size, bar.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger),
+            );
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+            // FORK: Persistent elevation toggle backed by a HighestAvailable logon task.
+            l.switch(
+                tr("Run as administrator"),
+                if st.is_admin && cfg.general.run_as_admin { tr("Elevated (no UAC prompt on reboot)") } else { tr("Keeps Smooth elevated across reboots") },
+                cfg.general.run_as_admin,
+                Act::AdminMode(!cfg.general.run_as_admin),
+            );
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }
@@ -227,6 +292,19 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
+            // FORK: Toggle drop shadows on bar islands and panels.
+            l.toggle(tr("Shadow"), "", cfg.look.shadow, |c| c.look.shadow ^= true);
+            // FORK: Adjust vertical offset for bar islands and panels (+ higher, - lower; 0 default).
+            if let Some(q) = l.row(tr("Vertical offset"), tr("Plus moves higher, minus moves lower"), 148.0) {
+                let off = cfg.look.panel_offset;
+                let plus = rect(q.right() - 34.0, q.cy() - 16.0, 34.0, 32.0);
+                let val = rect(plus.x - 74.0, q.cy() - 16.0, 68.0, 32.0);
+                let minus = rect(val.x - 40.0, q.cy() - 16.0, 34.0, 32.0);
+                let label = if off > 0 { format!("+{off} px") } else { format!("{off} px") };
+                l.ui.button(minus, None, "−", Kind::Normal, Act::Set(Rc::new(|c| c.look.panel_offset = (c.look.panel_offset - 1).clamp(-40, 200))));
+                l.ui.button(val, None, &label, Kind::Quiet, Act::Set(Rc::new(|c| c.look.panel_offset = 0)));
+                l.ui.button(plus, None, "+", Kind::Normal, Act::Set(Rc::new(|c| c.look.panel_offset = (c.look.panel_offset + 1).clamp(-40, 200))));
+            }
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -249,6 +327,8 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            // FORK: Toggle the center greeting/media pill island while keeping remaining islands centred together.
+            l.toggle(tr("Show center pill"), tr("Off keeps the remaining islands centred together"), cfg.bar.show_center_pill, |c| c.bar.show_center_pill ^= true);
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),
@@ -297,6 +377,84 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
+        // FORK: Show/hide and reorder Quick settings sections, wide tiles, and shortcuts.
+        Page::Quick => {
+            l.section(tr("Sections"));
+            l.toggle(tr("Brightness slider"), "", cfg.quick.brightness, |c| c.quick.brightness ^= true);
+            l.toggle(tr("Volume slider"), "", cfg.quick.volume, |c| c.quick.volume ^= true);
+            l.toggle(tr("In the background"), "", cfg.quick.tray, |c| c.quick.tray ^= true);
+            l.toggle(tr("Footer"), "", cfg.quick.footer, |c| c.quick.footer ^= true);
+            l.section(tr("Top tiles"));
+            let wide_len = cfg.quick.wide.len();
+            for (i, w) in cfg.quick.wide.iter().copied().enumerate() {
+                l.order_toggle(
+                    quick_wide_name(w),
+                    true,
+                    Some((i, wide_len)),
+                    Rc::new(move |c| c.quick.wide.retain(|x| *x != w)),
+                    Rc::new(move |c| {
+                        if i > 0 && i < c.quick.wide.len() {
+                            c.quick.wide.swap(i, i - 1);
+                        }
+                    }),
+                    Rc::new(move |c| {
+                        if i + 1 < c.quick.wide.len() {
+                            c.quick.wide.swap(i, i + 1);
+                        }
+                    }),
+                );
+            }
+            for w in QuickWide::ALL.iter().copied().filter(|w| !cfg.quick.wide.contains(w)) {
+                l.order_toggle(
+                    quick_wide_name(w),
+                    false,
+                    None,
+                    Rc::new(move |c| {
+                        if !c.quick.wide.contains(&w) {
+                            c.quick.wide.push(w);
+                        }
+                    }),
+                    Rc::new(|_| {}),
+                    Rc::new(|_| {}),
+                );
+            }
+            l.section(tr("Shortcuts"));
+            let tile_len = cfg.quick.tiles.len();
+            for (i, t) in cfg.quick.tiles.iter().copied().enumerate() {
+                l.order_toggle(
+                    quick_tile_name(t),
+                    true,
+                    Some((i, tile_len)),
+                    Rc::new(move |c| c.quick.tiles.retain(|x| *x != t)),
+                    Rc::new(move |c| {
+                        if i > 0 && i < c.quick.tiles.len() {
+                            c.quick.tiles.swap(i, i - 1);
+                        }
+                    }),
+                    Rc::new(move |c| {
+                        if i + 1 < c.quick.tiles.len() {
+                            c.quick.tiles.swap(i, i + 1);
+                        }
+                    }),
+                );
+            }
+            for t in QuickTile::ALL.iter().copied().filter(|t| !cfg.quick.tiles.contains(t)) {
+                l.order_toggle(
+                    quick_tile_name(t),
+                    false,
+                    None,
+                    Rc::new(move |c| {
+                        if !c.quick.tiles.contains(&t) {
+                            c.quick.tiles.push(t);
+                        }
+                    }),
+                    Rc::new(|_| {}),
+                    Rc::new(|_| {}),
+                );
+            }
+            l.section(tr("Quick settings"));
+            l.button(tr("Quick settings"), "", tr("Reset to defaults"), Act::Set(Rc::new(|c| c.quick = QuickCfg::default())));
+        }
         Page::Search => {
             l.section(tr("Search"));
             l.pick(
@@ -306,6 +464,11 @@ fn rows(l: &mut List, p: Page) {
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
+            // FORK: Switch between redesigned Windows 11 Start menu layout and upstream's original layout.
+            l.pick(tr("Start menu style"), "", picks!(cfg.search.start_menu_style, search.start_menu_style; tr("Windows 11") => StartMenuStyle::Win11, tr("Original") => StartMenuStyle::Smooth));
+            if cfg.search.start_menu_style == StartMenuStyle::Win11 {
+                l.pick(tr("All apps view"), "", picks!(cfg.search.start_all_view, search.start_all_view; tr("Grid") => StartAllView::Grid, tr("List") => StartAllView::List));
+            }
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));

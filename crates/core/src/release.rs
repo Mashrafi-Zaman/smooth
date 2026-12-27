@@ -4,7 +4,11 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "fursonek/smooth";
+// FORK: Allow setting the fork's OWNER/REPO at build time (set to github.repository in Actions).
+pub const REPO: &str = match option_env!("SMOOTH_REPO") {
+    Some(r) if !r.is_empty() => r,
+    _ => "fursonek/smooth",
+};
 /// The file of a release that is the program.
 const FILE: &str = "smooth.exe";
 /// Nothing this program has a reason to be bigger than.
@@ -154,13 +158,14 @@ mod tests {
     use super::*;
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
+        // FORK: Test against the configured REPO (whether upstream or fork via SMOOTH_REPO).
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/fursonek/smooth/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": format!("https://github.com/{REPO}/releases/tag/v0.3.0"),
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "smooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/fursonek/smooth/releases/assets/1",
-                "browser_download_url": "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe",
+                "url": format!("https://api.github.com/repos/{REPO}/releases/assets/1"),
+                "browser_download_url": format!("https://github.com/{REPO}/releases/download/v0.3.0/smooth.exe"),
             }],
         });
         change(&mut v);

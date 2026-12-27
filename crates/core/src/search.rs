@@ -120,6 +120,15 @@ pub fn as_url(q: &str) -> Option<String> {
     (host.contains('.') && !host.starts_with('.') && !host.contains('@') && port.parse::<u16>().is_ok() && known.contains(&tld.as_str())).then(|| format!("https://{q}"))
 }
 
+// FORK: Alphabetical section heading for Win11 Start menu ('#' for numbers/symbols, 'A'..'Z' for letters).
+pub fn group_key(name: &str) -> char {
+    match name.trim().chars().next().map(fold) {
+        Some(c) if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
+        Some(c) if c.is_alphabetic() => c.to_uppercase().next().unwrap_or('#'),
+        _ => '#',
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +171,15 @@ mod tests {
         }
         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
+    }
+    // FORK: Verify alphabetical grouping keys for Win11 Start menu.
+    #[test]
+    fn group_keys_fold_letters_and_bucket_symbols() {
+        assert_eq!(group_key("7-Zip"), '#');
+        assert_eq!(group_key("_tool"), '#');
+        assert_eq!(group_key("Accessibility"), 'A');
+        assert_eq!(group_key("chrome apps"), 'C');
+        assert_eq!(group_key("Źródło"), 'Z');
+        assert_eq!(group_key(""), '#');
     }
 }

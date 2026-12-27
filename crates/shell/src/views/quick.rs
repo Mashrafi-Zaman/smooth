@@ -53,14 +53,34 @@ fn brightness_never_controls_a_different_screen() {
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            // FORK: Compute Quick settings height dynamically from enabled sections and tiles.
+            let qc = &st.cfg.quick;
+            let wide_rows = qc.wide.len().div_ceil(2) as f32;
+            let wide_h = if wide_rows > 0.0 { wide_rows * 62.0 + (wide_rows - 1.0) * 8.0 + 12.0 } else { 0.0 };
+            let sliders = (qc.brightness && brightness(st, ctx).is_some()) as u8 as f32 + qc.volume as u8 as f32;
+            let slider_h = if sliders > 0.0 { sliders * 38.0 + (sliders - 1.0) * 10.0 + 10.0 } else { 0.0 };
+            let body_h = if st.mixer && qc.volume {
+                152.0
+            } else {
+                let rows = qc.tiles.len().div_ceil(4) as f32;
+                if rows > 0.0 {
+                    rows * 66.0 + (rows - 1.0) * 8.0 + 12.0
+                } else {
+                    0.0
+                }
+            };
+            let n = if qc.tray { tray(st).len().div_ceil(TRAY_COLS) as f32 } else { 0.0 };
+            let tray_h = if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 };
+            let foot_h = if qc.footer { 36.0 } else { 0.0 };
+            (PAD * 2.0 + wide_h + slider_h + body_h + tray_h + foot_h).max(PAD * 2.0 + 48.0)
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
-        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Power => {
+            // FORK: Power & battery shows only Energy saver and More Power & Battery settings.
+            PAD * 2.0 + 48.0 + 28.0 + 86.0 + 36.0
+        }
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -144,126 +164,160 @@ pub fn mode_name(m: Mode) -> &'static str {
 }
 
 fn main(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::config::QuickWide;
     let (st, c) = (ui.st, ui.c);
-    let n = &st.net;
-    let row = a.cut_top(62.0).columns(2, 8.0);
-    let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
-    match n.wifi {
-        Some(on) if n.wireless || n.name.is_empty() => {
-            wide(ui, row[0], if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
-        }
-        w => wide(
-            ui,
-            row[0],
-            net_glyph(st),
-            tr("Network"),
-            name,
-            n.online,
-            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
-            w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
-        ),
-    }
-    let bt = n.bluetooth.unwrap_or(false);
-    let sub = match n.devices.iter().find(|d| d.connected) {
-        _ if n.bluetooth.is_none() => tr("Not available"),
-        _ if !bt => tr("Off"),
-        Some(d) => &d.name,
-        None => tr("On"),
-    };
-    wide(ui, row[1], g::BLUETOOTH, "Bluetooth", sub, bt, Act::Bluetooth(!bt), n.bluetooth.map(|_| Act::Open(What::Quick(Quick::Bluetooth))));
-    a.cut_top(8.0);
-    let row = a.cut_top(62.0).columns(2, 8.0);
-    let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
-    wide(
-        ui,
-        row[0],
-        if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER },
-        tr("Sound"),
-        out.map_or(tr("No output"), |d| &d.name),
-        !st.sound.muted && out.is_some(),
-        Act::Mute,
-        Some(Act::Open(What::Quick(Quick::Sound))),
-    );
-    let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
-    let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
-    wide(ui, row[1], if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
-    a.cut_top(12.0);
-    if let Some(s) = brightness(st, ui.ctx) {
-        ui.slider(a.cut_top(38.0), s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
-        a.cut_top(10.0);
-    }
-    let mut volume = a.cut_top(38.0);
-    let button = volume.cut_right(38.0);
-    volume.cut_right(6.0);
-    ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
-    a.cut_top(10.0);
-
-    let label = tr("Volume mixer");
-    let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
-    toggle.role = Role::Toggle(st.mixer);
-    toggle.tip = Some(label.into());
-
-    // Use the tile area so the volume control and the tray stay under the pointer.
-    let mut tiles = a.cut_top(152.0);
-    if st.mixer {
-        ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        tiles.cut_bottom(12.0);
-        ui.out.body = Some((tiles, session_height(st)));
-    } else {
-        shortcuts(ui, tiles);
-    }
-    let icons = tray(st);
-    if !icons.is_empty() {
-        let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
-        let label = tr("Pin icons");
-        let width = ui.p.measure(label, 13.0, 600) + 40.0;
-        ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
-        ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS) {
-            for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                tray_icon(ui, *i, r.center(38.0, 38.0));
+    let qc = &st.cfg.quick;
+    // FORK: Render wide top tiles in user-configured order, skipping hidden ones.
+    for chunk in qc.wide.chunks(2) {
+        let cols = a.cut_top(62.0).columns(chunk.len(), 8.0);
+        for (kind, r) in chunk.iter().zip(cols) {
+            match kind {
+                QuickWide::Wifi => {
+                    let n = &st.net;
+                    let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
+                    match n.wifi {
+                        Some(on) if n.wireless || n.name.is_empty() => {
+                            wide(ui, r, if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
+                        }
+                        w => wide(
+                            ui,
+                            r,
+                            net_glyph(st),
+                            tr("Network"),
+                            name,
+                            n.online,
+                            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
+                            w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
+                        ),
+                    }
+                }
+                QuickWide::Bluetooth => {
+                    let n = &st.net;
+                    let bt = n.bluetooth.unwrap_or(false);
+                    let sub = match n.devices.iter().find(|d| d.connected) {
+                        _ if n.bluetooth.is_none() => tr("Not available"),
+                        _ if !bt => tr("Off"),
+                        Some(d) => &d.name,
+                        None => tr("On"),
+                    };
+                    wide(ui, r, g::BLUETOOTH, "Bluetooth", sub, bt, Act::Bluetooth(!bt), n.bluetooth.map(|_| Act::Open(What::Quick(Quick::Bluetooth))));
+                }
+                QuickWide::Sound => {
+                    let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
+                    wide(
+                        ui,
+                        r,
+                        if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER },
+                        tr("Sound"),
+                        out.map_or(tr("No output"), |d| &d.name),
+                        !st.sound.muted && out.is_some(),
+                        Act::Mute,
+                        Some(Act::Open(What::Quick(Quick::Sound))),
+                    );
+                }
+                QuickWide::Power => {
+                    let saver = st.energy_saver || st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
+                    let plan = if st.energy_saver { tr("Energy saver") } else { st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("") };
+                    wide(ui, r, if saver { g::LEAF } else { g::SPEED }, tr("Power & battery"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
+                }
             }
         }
         a.cut_top(8.0);
     }
-    let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
-    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
-    if let Some(b) = &st.battery {
-        ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
-        foot.cut_left(6.0);
-        let left = b.minutes.map(|m| format!(" · {}", smooth_core::i18n::span(m as i64 * 60))).unwrap_or_default();
-        ui.text(&(smooth_core::i18n::percent(b.percent) + &left), foot, 12.5, 400, c.dim);
-    } else if let Some(m) = st.in_use.microphone.first() {
-        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
-        foot.cut_left(6.0);
-        ui.text(&tr("{} is listening").replace("{}", &st.app_name(m)), foot, 12.5, 400, c.dim);
+    if !qc.wide.is_empty() {
+        a.cut_top(4.0);
+    }
+    let has_brightness = qc.brightness && brightness(st, ui.ctx).is_some();
+    if has_brightness {
+        if let Some(s) = brightness(st, ui.ctx) {
+            ui.slider(a.cut_top(38.0), s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
+            a.cut_top(10.0);
+        }
+    }
+    if qc.volume {
+        let mut volume = a.cut_top(38.0);
+        let button = volume.cut_right(38.0);
+        volume.cut_right(6.0);
+        ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
+        a.cut_top(10.0);
+
+        let label = tr("Volume mixer");
+        let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
+        toggle.role = Role::Toggle(st.mixer);
+        toggle.tip = Some(label.into());
+    }
+
+    // Use the tile area so the volume control and the tray stay under the pointer.
+    if st.mixer && qc.volume {
+        let mut tiles = a.cut_top(152.0);
+        ui.text(tr("Volume mixer"), tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+        tiles.cut_bottom(12.0);
+        ui.out.body = Some((tiles, session_height(st)));
+    } else if !qc.tiles.is_empty() {
+        let rows = qc.tiles.len().div_ceil(4) as f32;
+        shortcuts(ui, a.cut_top(rows * 66.0 + (rows - 1.0) * 8.0 + 12.0));
+    }
+    if qc.tray {
+        let icons = tray(st);
+        if !icons.is_empty() {
+            let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
+            let label = tr("Pin icons");
+            let width = ui.p.measure(label, 13.0, 600) + 40.0;
+            ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
+            ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
+            for row in icons.chunks(TRAY_COLS) {
+                for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
+                    tray_icon(ui, *i, r.center(38.0, 38.0));
+                }
+            }
+            a.cut_top(8.0);
+        }
+    }
+    if qc.footer {
+        let mut foot = a.cut_top(36.0);
+        ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
+        ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+        ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+        if let Some(b) = &st.battery {
+            ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
+            foot.cut_left(6.0);
+            let left = b.minutes.map(|m| format!(" · {}", smooth_core::i18n::span(m as i64 * 60))).unwrap_or_default();
+            ui.text(&(smooth_core::i18n::percent(b.percent) + &left), foot, 12.5, 400, c.dim);
+        } else if let Some(m) = st.in_use.microphone.first() {
+            ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
+            foot.cut_left(6.0);
+            ui.text(&tr("{} is listening").replace("{}", &st.app_name(m)), foot, 12.5, 400, c.dim);
+        }
     }
 }
 
 fn shortcuts(ui: &mut Ui, mut a: Rect) {
+    use smooth_core::config::QuickTile;
     let (st, c) = (ui.st, ui.c);
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
-    let tiles: [(char, &str, Option<bool>, Act); 8] = [
-        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
-            let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
-        }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
-        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
-    ];
-    let mut it = tiles.into_iter();
-    for _ in 0..2 {
-        for r in a.cut_top(66.0).columns(4, 8.0) {
-            if let Some((gl, l, on, act)) = it.next() {
-                small(ui, r, gl, l, on, act);
-            }
+    // FORK: Render shortcut tiles strictly in user-configured order, skipping hidden ones.
+    let tiles: Vec<_> = st
+        .cfg
+        .quick
+        .tiles
+        .iter()
+        .map(|k| match k {
+            QuickTile::Quiet => (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
+            QuickTile::Focus => (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
+            QuickTile::Theme => (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
+                let dark = c.dark;
+                Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
+            }),
+            QuickTile::Screenshot => (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
+            QuickTile::Picker => (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
+            QuickTile::NightLight => (g::NIGHT, tr("Night light"), st.night_light, Act::NightLight),
+            QuickTile::Cast => (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
+            QuickTile::Accessibility => (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
+        })
+        .collect();
+    for chunk in tiles.chunks(4) {
+        for ((gl, l, on, act), r) in chunk.iter().cloned().zip(a.cut_top(66.0).columns(4, 8.0)) {
+            small(ui, r, gl, l, on, act);
         }
         a.cut_top(8.0);
     }
@@ -316,39 +370,26 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
 
 fn power(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    head(ui, &mut a, tr("Power"), None);
-    if let Some(b) = &st.battery {
-        let mut r = a.cut_top(64.0);
-        a.cut_top(12.0);
-        ui.card(r);
-        r = r.inset(16.0, 0.0);
-        let ring = r.cut_left(44.0);
-        let col = if b.percent <= 15 && !b.plugged { c.bad } else { c.good };
-        ui.p.ring(ring.cx(), ring.cy(), 18.0, 4.5, b.percent as f32 / 100.0, col, c.track);
-        r.cut_left(12.0);
-        ui.text(&smooth_core::i18n::percent(b.percent), rect(r.x, r.cy() - 21.0, r.w, 22.0), 17.0, 600, c.text);
-        let sub = if b.charging {
-            tr("Charging").to_string()
-        } else if b.plugged {
-            tr("Plugged in").to_string()
-        } else {
-            b.minutes.map_or(tr("On battery").to_string(), |m| tr("{} left").replace("{}", &smooth_core::i18n::span(m as i64 * 60)))
-        };
-        ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
-    }
-    if let Some(m) = st.mode {
-        ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
-        ui.segments(a.cut_top(40.0), &items);
-        a.cut_top(12.0);
-    }
-    ui.text(tr("Plan"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-    for p in &st.plans {
-        let r = a.cut_top(42.0).inset(0.0, 2.0);
-        choice(ui, r, &p.name, p.active, Act::Plan(p.id));
-    }
-    a.cut_top(8.0);
-    ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    // FORK: Power & battery subpage with instant Windows Energy saver toggle matching Win11 layout.
+    head(ui, &mut a, tr("Power & battery"), None);
+    ui.text(tr("Energy saver"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    let saver = st.energy_saver || st.battery.is_some_and(|b| b.saver);
+    let card = a.cut_top(74.0);
+    a.cut_top(12.0);
+    ui.card(card);
+    ui.toggle(card, 14.0, 14.0, saver, tr("Energy saver"), Act::EnergySaver(!saver));
+    let mut row = card.inset(14.0, 0.0);
+    ui.p.icon(g::LEAF, row.cut_left(26.0), 18.0, if saver { c.accent } else { c.text });
+    row.cut_left(10.0);
+    let state_lbl = if saver { tr("On") } else { tr("Off") };
+    let sw = row.cut_right(52.0);
+    let lbl_r = row.cut_right(ui.p.measure(state_lbl, 12.5, 400) + 10.0);
+    let _ = sw;
+    ui.right(state_lbl, rect(lbl_r.x, lbl_r.y, lbl_r.w, lbl_r.h), 12.5, 400, c.dim);
+    row.cut_right(6.0);
+    ui.text(tr("Energy saver"), rect(row.x, row.y + 11.0, row.w, 19.0), 13.5, 600, c.text);
+    ui.para(tr("Reduce energy consumption and increase battery life"), rect(row.x, row.y + 32.0, row.w, 34.0), 11.5, c.dim);
+    ui.button(a.cut_top(36.0), None, tr("More Power & Battery settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
@@ -489,5 +530,26 @@ mod tests {
         st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 560.0);
+    }
+
+    // FORK: Verify customized Quick settings height shrinks cleanly and never underflows when empty.
+    #[test]
+    fn custom_quick_layout_resizes_cleanly() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let full = size(&st, ctx, Quick::Main);
+        st.cfg.quick.tiles.truncate(4);
+        let fewer_tiles = size(&st, ctx, Quick::Main);
+        assert!(fewer_tiles.1 < full.1);
+        st.cfg.quick.wide.clear();
+        st.cfg.quick.tiles.clear();
+        st.cfg.quick.brightness = false;
+        st.cfg.quick.volume = false;
+        st.cfg.quick.tray = false;
+        st.cfg.quick.footer = false;
+        let empty = size(&st, ctx, Quick::Main);
+        assert_eq!(empty.0, W);
+        assert_eq!(empty.1, PAD * 2.0 + 48.0);
     }
 }

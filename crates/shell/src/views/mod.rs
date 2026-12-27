@@ -146,7 +146,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        // FORK: Cross-fade when switching Start menu style, Grid/List view, or opening a subfolder.
+        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), format!("{:?}{:?}{:?}", st.cfg.search.start_menu_style, st.cfg.search.start_all_view, st.start_folder)),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),

@@ -57,6 +57,9 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+// FORK: Start menu layout style ("win11" or "smooth") and All apps view mode ("grid" or "list").
+choice!(StartMenuStyle { Win11, Smooth });
+choice!(StartAllView { Grid, List });
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -129,6 +132,52 @@ impl Island {
     }
 }
 
+// FORK: Customizable Quick settings panel sections and tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuickWide {
+    Wifi,
+    Bluetooth,
+    Sound,
+    Power,
+}
+impl QuickWide {
+    pub const ALL: &'static [QuickWide] = &[QuickWide::Wifi, QuickWide::Bluetooth, QuickWide::Sound, QuickWide::Power];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuickTile {
+    Quiet,
+    Focus,
+    Theme,
+    Screenshot,
+    Picker,
+    NightLight,
+    Cast,
+    Accessibility,
+}
+impl QuickTile {
+    pub const ALL: &'static [QuickTile] =
+        &[QuickTile::Quiet, QuickTile::Focus, QuickTile::Theme, QuickTile::Screenshot, QuickTile::Picker, QuickTile::NightLight, QuickTile::Cast, QuickTile::Accessibility];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickCfg {
+    pub wide: Vec<QuickWide>,
+    pub brightness: bool,
+    pub volume: bool,
+    pub tiles: Vec<QuickTile>,
+    pub tray: bool,
+    pub footer: bool,
+}
+impl Default for QuickCfg {
+    fn default() -> Self {
+        Self { wide: QuickWide::ALL.to_vec(), brightness: true, volume: true, tiles: QuickTile::ALL.to_vec(), tray: true, footer: true }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -136,6 +185,8 @@ pub struct Config {
     pub look: Look,
     pub bar: Bar,
     pub home: Home,
+    // FORK: Quick settings layout config.
+    pub quick: QuickCfg,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
     pub alerts: Alerts,
@@ -162,6 +213,9 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    // FORK: Request admin elevation once on first launch and retain it across reboots via Task Scheduler.
+    pub run_as_admin: bool,
+    pub admin_prompted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,6 +232,10 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    // FORK: Toggle drop shadows on bar islands and panels under Appearance.
+    pub shadow: bool,
+    // FORK: Vertical offset in logical pixels for bar islands and panels (+ higher, - lower).
+    pub panel_offset: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +257,10 @@ pub struct Bar {
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
+    // FORK: Toggle the center greeting/media pill; false keeps the remaining islands centred together.
+    pub show_center_pill: bool,
+    // FORK: Independent scale for the bar islands (separate from general.size used by panels and menus).
+    pub size: Size,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -254,6 +316,9 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    // FORK: Start menu layout style ("win11" | "smooth") and All apps view ("grid" | "list").
+    pub start_menu_style: StartMenuStyle,
+    pub start_all_view: StartAllView,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -317,6 +382,9 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            // FORK: Default to persistent admin mode (one-time UAC prompt on first launch).
+            run_as_admin: true,
+            admin_prompted: false,
         }
     }
 }
@@ -332,6 +400,8 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            shadow: true,
+            panel_offset: 0,
         }
     }
 }
@@ -351,6 +421,9 @@ impl Default for Bar {
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
+            // FORK: Default to two-island layout without center pill in this fork.
+            show_center_pill: false,
+            size: Size::Normal,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
@@ -371,7 +444,8 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        // FORK: Default to Windows 11 redesigned Start menu with Grid view in this fork.
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, start_menu_style: StartMenuStyle::Win11, start_all_view: StartAllView::Grid }
     }
 }
 impl Default for Alerts {
@@ -429,6 +503,8 @@ impl Config {
             look: section(&t, "look"),
             bar: section(&t, "bar"),
             home: section(&t, "home"),
+            // FORK: Parse quick settings customization section.
+            quick: section(&t, "quick"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
@@ -462,6 +538,13 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        // FORK: Clamp vertical panel offset to a safe range.
+        self.look.panel_offset = self.look.panel_offset.clamp(-40, 200);
+        // FORK: Deduplicate Quick settings tile lists.
+        let mut seen_w = std::collections::HashSet::new();
+        self.quick.wide.retain(|w| seen_w.insert(*w));
+        let mut seen_t = std::collections::HashSet::new();
+        self.quick.tiles.retain(|t| seen_t.insert(*t));
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -557,5 +640,24 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    // FORK: Verify fork customization options default properly and round-trip via TOML.
+    #[test]
+    fn fork_toggles_default_and_round_trip() {
+        let def = Config::default();
+        assert!(!def.bar.show_center_pill);
+        assert_eq!(def.bar.size, Size::Normal);
+        assert_eq!(def.search.start_menu_style, StartMenuStyle::Win11);
+        assert_eq!(def.search.start_all_view, StartAllView::Grid);
+        let custom = Config::parse("[bar]\nshow_center_pill = true\nsize = \"small\"\n[search]\nstart_menu_style = \"smooth\"\nstart_all_view = \"list\"\n[quick]\nwide = [\"power\", \"wifi\", \"wifi\"]\ntiles = [\"quiet\", \"theme\"]\nbrightness = false\nfooter = false\n");
+        assert!(custom.bar.show_center_pill);
+        assert_eq!(custom.bar.size, Size::Small);
+        assert_eq!(custom.search.start_menu_style, StartMenuStyle::Smooth);
+        assert_eq!(custom.search.start_all_view, StartAllView::List);
+        assert_eq!(custom.quick.wide, vec![QuickWide::Power, QuickWide::Wifi]);
+        assert_eq!(custom.quick.tiles, vec![QuickTile::Quiet, QuickTile::Theme]);
+        assert!(!custom.quick.brightness);
+        assert!(!custom.quick.footer);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&custom).unwrap()), custom);
     }
 }

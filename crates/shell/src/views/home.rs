@@ -87,18 +87,35 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(10.0);
     }
     if let Some(on) = tab(st) {
-        let items: Vec<_> = tabs(st)
-            .into_iter()
-            .map(|t| {
-                let (name, n) = match t {
-                    Tab::Stash => (tr("Stash"), 0),
-                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
-                    Tab::Notes => (tr("Notifications"), st.unread()),
-                };
-                (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
-            })
-            .collect();
-        ui.segments(a.cut_top(36.0), &items);
+        let all_tabs = tabs(st);
+        let bar = a.cut_top(36.0);
+        // FORK: When Notifications is the sole bar, left-align its title/count and place Clear all on the right.
+        if all_tabs == [Tab::Notes] {
+            ui.p.fill(bar, 12.0, c.well);
+            let mut inner = bar.inset(12.0, 0.0);
+            if !st.notes.is_empty() {
+                let clear = tr("Clear all");
+                let cw = ui.p.measure(clear, 13.0, 600) + 20.0;
+                let cr = inner.cut_right(cw).center(cw, 26.0);
+                ui.button(cr, None, clear, Kind::Quiet, Act::NotesClear);
+            }
+            let n = st.unread();
+            let title = if n > 0 { format!("{}  {n}", tr("Notifications")) } else { tr("Notifications").to_string() };
+            ui.text(&title, inner, 12.5, 600, c.text);
+        } else {
+            let items: Vec<_> = all_tabs
+                .into_iter()
+                .map(|t| {
+                    let (name, n) = match t {
+                        Tab::Stash => (tr("Stash"), 0),
+                        Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                        Tab::Notes => (tr("Notifications"), st.unread()),
+                    };
+                    (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
+                })
+                .collect();
+            ui.segments(bar, &items);
+        }
         a.cut_top(10.0);
         let mut list = a.cut_top(LIST);
         a.cut_top(10.0);
@@ -119,7 +136,7 @@ pub fn draw(ui: &mut Ui) {
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
+            let extra = if on == Tab::Todo || (on == Tab::Notes && tabs(st).len() == 1) { 0.0 } else { 34.0 };
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
         }
     }
@@ -346,7 +363,10 @@ pub fn body(ui: &mut Ui) {
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+            // FORK: When Notifications is the sole bar, Clear all lives on the right of the header bar instead.
+            if tabs(st).len() > 1 {
+                ui.button(a.center(170.0, 28.0), None, tr("Clear all"), Kind::Quiet, Act::NotesClear);
+            }
         }
     }
 }

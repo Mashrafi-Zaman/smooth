@@ -27,6 +27,8 @@ pub struct App {
     pub target: String,
     /// The folder of a package or a game.
     pub place: String,
+    // FORK: Start Menu subfolder name (e.g., "7-Zip", "Accessibility", "Chrome Apps"); empty for top-level.
+    pub folder: String,
     pub remove: Remove,
 }
 
@@ -103,7 +105,74 @@ pub fn installed() -> Vec<App> {
             _ => Remove::No,
         };
     }
+    // FORK: Populate Start Menu subfolder grouping (e.g. "7-Zip", "Accessibility", "Chrome Apps").
+    assign_folders(&mut v, &start_menu_subfolders());
     v
+}
+
+// FORK: Walk Start Menu Programs subfolders and collect (shortcut_name_lower, target_lower, subfolder_name).
+fn start_menu_subfolders() -> Vec<(String, String, String)> {
+    fn walk(dir: &Path, folder: &str, out: &mut Vec<(String, String, String)>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, folder, out);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let target = link_target(&path.to_string_lossy()).map(|t| t.to_lowercase()).unwrap_or_default();
+                out.push((stem, target, folder.to_string()));
+            }
+        }
+    }
+    let mut out = vec![];
+    for id in [&FOLDERID_CommonStartMenu, &FOLDERID_StartMenu] {
+        let Some(root) = known_dir(id).map(|d| d.join("Programs")) else { continue };
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            if folder.eq_ignore_ascii_case("Startup") {
+                continue;
+            }
+            walk(&path, &folder, &mut out);
+        }
+    }
+    out
+}
+
+// FORK: Assign Start Menu subfolder names to installed apps without altering Store or Steam apps.
+fn assign_folders(apps: &mut [App], entries: &[(String, String, String)]) {
+    let mut by_name: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    let mut by_target: std::collections::HashMap<&str, Option<&str>> = std::collections::HashMap::new();
+    for (stem, target, folder) in entries {
+        by_name.entry(stem.as_str()).or_insert(folder.as_str());
+        if !target.is_empty() {
+            by_target
+                .entry(target.as_str())
+                .and_modify(|slot| {
+                    if *slot != Some(folder.as_str()) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(folder.as_str()));
+        }
+    }
+    for a in apps.iter_mut() {
+        if a.id.contains('!') || a.id.starts_with(STEAM) {
+            continue;
+        }
+        let name = a.name.to_lowercase();
+        let target = a.target.to_lowercase();
+        if let Some(&folder) = by_name.get(name.as_str()) {
+            a.folder = folder.to_string();
+        } else if !target.is_empty() {
+            if let Some(Some(folder)) = by_target.get(target.as_str()) {
+                a.folder = (*folder).to_string();
+            }
+        }
+    }
 }
 fn removable(full: String) -> Remove {
     // Windows says no to these, although they come from the Store.
@@ -564,6 +633,26 @@ mod tests {
         let cmd = format!("{}\\system32\\cmd.exe", std::env::var("SystemRoot").unwrap());
         let v = own_targets(vec![(a("Build prompt", &cmd), true), (a("Mail", r"C:\B\brave.exe"), true), (a("Brave", r"C:\B\brave.exe"), false), (a("Discord", r"C:\D\Update.exe"), true)]);
         assert_eq!(v.iter().map(|a| a.target.is_empty()).collect::<Vec<_>>(), [true, true, false, false]);
+    }
+    // FORK: Verify Start Menu subfolder assignment matches names and unique targets only.
+    #[test]
+    fn start_menu_folders_are_assigned_to_matching_shortcuts() {
+        let mut apps = vec![
+            App { id: "7z".into(), name: "7-Zip File Manager".into(), target: r"C:\7z\7zFM.exe".into(), ..Default::default() },
+            App { id: "yt".into(), name: "YouTube".into(), target: r"C:\Chrome\chrome.exe".into(), ..Default::default() },
+            App { id: "chrome".into(), name: "Google Chrome".into(), target: r"C:\Chrome\chrome.exe".into(), ..Default::default() },
+            App { id: "pkg!App".into(), name: "7-Zip File Manager".into(), ..Default::default() },
+        ];
+        let entries = vec![
+            ("7-zip file manager".into(), r"c:\7z\7zfm.exe".into(), "7-Zip".into()),
+            ("youtube".into(), r"c:\chrome\chrome.exe".into(), "Chrome Apps".into()),
+            ("gmail".into(), r"c:\chrome\chrome.exe".into(), "Web Apps".into()),
+        ];
+        assign_folders(&mut apps, &entries);
+        assert_eq!(apps[0].folder, "7-Zip");
+        assert_eq!(apps[1].folder, "Chrome Apps");
+        assert_eq!(apps[2].folder, "", "ambiguous shared targets stay top-level");
+        assert_eq!(apps[3].folder, "", "packaged apps ignore Start menu folders");
     }
     #[test]
     fn programs_with_and_without_an_icon() {

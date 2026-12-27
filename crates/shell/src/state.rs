@@ -65,12 +65,16 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    // FORK: Windows 11-style Win+X context menu for right-clicking the Start button.
+    Start,
     Power,
     /// The languages to choose from.
     Language,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    // FORK: View switcher dropdown for the Win11 Start menu All section.
+    StartView,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +83,8 @@ pub enum Page {
     Look,
     Bar,
     Home,
+    // FORK: Dedicated Quick settings customization page.
+    Quick,
     Search,
     Alerts,
     Keys,
@@ -88,7 +94,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,6 +169,8 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    // FORK: Open or close a Start menu subfolder in the Win11 layout.
+    StartFolder(Option<String>),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -213,13 +221,22 @@ pub enum Act {
     Mixer,
     Mute,
     MuteApp(String, bool),
+    // FORK: Kept unused while Power & battery hides Mode and Plan rows, for clean upstream merges.
+    #[allow(dead_code)]
     Mode(os::power::Mode),
+    #[allow(dead_code)]
     Plan(u128),
+    // FORK: Instant Energy saver and Night light toggles, plus persistent elevated admin mode.
+    EnergySaver(bool),
+    NightLight,
+    AdminMode(bool),
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    // FORK: Launch an executable elevated (used by Windows PowerShell (Admin)).
+    RunAdmin(String),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -378,6 +395,9 @@ pub struct State {
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    // FORK: Live Energy saver and Night light states.
+    pub energy_saver: bool,
+    pub night_light: Option<bool>,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -426,6 +446,8 @@ pub struct State {
     pub sort: Sort,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
+    // FORK: Currently expanded Start menu subfolder in the Win11 layout.
+    pub start_folder: Option<String>,
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
@@ -434,6 +456,8 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    // FORK: Whether this Smooth process is currently running elevated.
+    pub is_admin: bool,
 }
 
 impl State {
@@ -468,6 +492,8 @@ impl State {
             mixer: false,
             net: Default::default(),
             battery: None,
+            energy_saver: false,
+            night_light: None,
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -507,6 +533,8 @@ impl State {
             clips: vec![],
             sort: Sort::All,
             selected: 0,
+            // FORK: Start at top-level Start menu view.
+            start_folder: None,
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
@@ -514,6 +542,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            is_admin: false,
         }
     }
     pub fn today(&self) -> Date {
