@@ -1,4 +1,5 @@
 //! The bar: the islands and the pill at rest.
+use super::signs;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -88,12 +89,8 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
             return self.add((size * 1.2).ceil(), |ui, r| ui.center(s, r, (size * fit.min(1.0) * 4.0).floor().max(32.0) / 4.0, weight, col));
         }
         let w = self.wide(s, size, weight).max(self.wide(like, size, weight)).ceil() + 1.0;
-        let sh = self.sh;
-        self.add(w, |ui, r| {
-            // Each in the middle of the island, two sizes next to each other could be a pixel apart. What is bigger stands alone.
-            let up = if size < 14.0 { sh.baseline(s, size, weight) - sh.baseline("0", 13.0, 400) } else { 0.0 };
-            ui.text(s, r.offset(0.0, -up), size, weight, col)
-        });
+        // FORK: A line of text has more room above the figures than below; lift it so that they share the midline of the icons.
+        self.add(w, |ui, r| ui.text(s, rect(r.x, r.y - size * 0.055, r.w, r.h), size, weight, col));
     }
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.sh.measure(s, size, weight, None).0
@@ -108,6 +105,10 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    // FORK: Route temporary volume pill through its own isolated renderer when center pill is disabled.
+    if i == Island::Pill && volume_pill_active(st) {
+        return volume_pill_size(st, sh);
+    }
     let mut f = Flow::new(None, sh, st, ctx, i);
     island(&mut f, st, ctx, i);
     f.size()
@@ -125,14 +126,27 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
     f.x.ceil()
 }
 pub fn pill_height(st: &State, monitor: isize) -> f32 {
+    // FORK: Standalone volume pill matches normal island height H.
+    if volume_pill_active(st) {
+        return H;
+    }
     match st.pill(monitor) {
         Pill::Toast => 62.0,
         _ => PILL_H,
     }
 }
+// FORK: Join Apps and Status into one seamless pill when center pill and standalone volume pill are both off.
+pub fn joined(st: &State) -> bool {
+    !st.cfg.bar.show_center_pill && !volume_pill_active(st)
+}
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx) = (ui.st, ui.ctx);
     let (sh, upright) = (ui.p.shared(), st.cfg.bar.edge.upright());
+    // FORK: Draw isolated volume pill without attaching Home click action.
+    if i == Island::Pill && volume_pill_active(st) {
+        volume_pill_flow(&mut Flow::new(Some(ui), sh, st, ctx, i), st);
+        return;
+    }
     if let Some(whole) = whole(st, i, ctx.monitor) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
@@ -386,7 +400,10 @@ pub fn temperature(st: &State, t: f32) -> String {
 }
 pub fn net_glyph(st: &State) -> char {
     let n = &st.net;
-    if n.name.is_empty() {
+    // FORK: Show crossed-out Wi-Fi immediately when the Wi-Fi radio is off (unless on Ethernet).
+    if n.wifi == Some(false) && (n.name.is_empty() || n.wireless) {
+        g::WIFI[0]
+    } else if n.name.is_empty() {
         g::OFFLINE
     } else if n.wireless {
         g::WIFI[n.bars.min(4) as usize]
@@ -625,122 +642,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
         Island::Pill => return pill(f, st, ctx),
-        Island::Apps => return apps(f, st, ctx),
+        Island::Apps => {
+            apps(f, st, ctx);
+            // FORK: Render Status directly inside the Apps pill with a subtle divider when joined.
+            if joined(st) && !f.down {
+                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, 10.0, 1.0, r.h - 20.0), 0.5, c.line));
+                status_island(f, st, day);
+            }
+            return;
+        }
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
-        Island::Status => {
-            f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                // The clickable area goes under what is drawn, so reserve it first.
-                let side = if f.down { 7.0 } else { 9.0 };
-                f.gap(side);
-                draw(f);
-                f.gap(side);
-                let r = f.since(from, 4.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                    s.tip = tip;
-                }
-            };
-            if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.status.shows(Symbol::Weather)) {
-                chunk(f, tr("Weather"), degrees(st, w.temp), None, Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                    f.step(5.0);
-                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
-                });
-            }
-            if let Some(l) = st.keyboard.layout() {
-                chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
-                    // As wide as the widest of them, so that the clock stays where it is.
-                    let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
-                    f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
-                });
-            }
-            let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
-            if !rings.is_empty() {
-                let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
-                chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
-                    for (n, (d, v)) in rings.iter().enumerate() {
-                        f.gap(if n > 0 { 7.0 } else { 0.0 });
-                        f.add(20.0, |ui, r| {
-                            let col = device_color(*v, &c);
-                            ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, *v as f32 / 100.0, col, c.track);
-                            ui.p.icon(device_glyph(d.kind), r, 9.0, col);
-                        });
-                    }
-                });
-            }
-            let shown = symbols(st);
-            if !shown.is_empty() {
-                let words = status(st);
-                chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                    for (n, s) in shown.iter().enumerate() {
-                        if n > 0 {
-                            f.gap(if matches!(shown[n - 1], Symbol::Microphone | Symbol::Camera) { 7.0 } else { 8.0 });
-                        }
-                        match (s, &st.battery) {
-                            (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
-                            (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
-                            // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
-                            (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
-                            (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
-                            (Symbol::Battery, Some(b)) => {
-                                f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
-                                let low = b.percent <= Status::LOW && !b.plugged;
-                                let number = match st.cfg.status.battery_percent {
-                                    Percentage::Always => true,
-                                    Percentage::Low => low,
-                                    Percentage::Never => false,
-                                };
-                                if number {
-                                    f.step(3.0);
-                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                });
-            }
-            // All of a date in numbers is too long for an upright bar.
-            let date = st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date });
-            // With everything hidden there would be no island left to click on.
-            let clock = st.cfg.status.shows(Symbol::Clock) || date.is_empty() && f.x == 6.0;
-            if !clock && date.is_empty() {
-                f.gap(6.0);
-                return;
-            }
-            let long = st.long_date(day) + &st.second(day).map_or(String::new(), |d| format!(" · {}", d.full));
-            let (name, opens) = if st.cfg.status.calendar { ("Calendar", What::Calendar) } else { ("Home", What::Home) };
-            chunk(f, tr(name), format!("{long}{}{}", comma(), st.clock(minutes(st.now))), Some(smooth_core::i18n::capital(&long)), Act::Toggle(opens), &mut |f| {
-                let (time, like) = (st.bar_clock(st.now), st.bar_clock(20 * 3600));
-                if f.down {
-                    return lines(f, if clock { &time } else { "" }, &date);
-                }
-                if !clock {
-                    return f.text(&date, 13.0, 400, c.dim);
-                }
-                if st.cfg.status.two_lines && !date.is_empty() {
-                    let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
-                    return f.add(w, |ui, r| {
-                        ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
-                        ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
-                    });
-                }
-                if !date.is_empty() {
-                    f.text(&date, 13.0, 400, c.dim);
-                    f.gap(7.0);
-                }
-                f.sized(&time, &like, 13.5, 600, c.text);
-            });
-            f.gap(6.0);
-            return;
-        }
+        Island::Status => return status_island(f, st, day),
         _ => {}
     }
     let form = match i.meter() {
@@ -956,6 +870,134 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     f.gap(after);
 }
 
+// FORK: Extracted Status content so it can render either standalone or joined inside Apps.
+fn status_island(f: &mut Flow, st: &State, day: Date) {
+    let c = f.c;
+    f.gap(6.0);
+    let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+        let from = f.x;
+        // The clickable area goes under what is drawn, so reserve it first.
+        let side = if f.down { 7.0 } else { 9.0 };
+        f.gap(side);
+        draw(f);
+        f.gap(side);
+        let r = f.since(from, 4.0);
+        if let Some(ui) = &mut f.ui {
+            let s = ui.spot(r, label, 16.0, act);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.detail = detail;
+            s.tip = tip;
+        }
+    };
+    if let Some(w) = st.weather.as_ref().filter(|_| st.cfg.status.shows(Symbol::Weather)) {
+        chunk(f, tr("Weather"), degrees(st, w.temp), None, Act::Toggle(What::Weather), &mut |f| {
+            f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
+            f.step(5.0);
+            f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+        });
+    }
+    if let Some(l) = st.keyboard.layout() {
+        chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
+            // As wide as the widest of them, so that the clock stays where it is.
+            let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
+            f.sized(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim);
+        });
+    }
+    let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
+    if !rings.is_empty() {
+        let words: Vec<_> = rings.iter().map(|(d, v)| format!("{} {}", d.name, smooth_core::i18n::percent(*v))).collect();
+        chunk(f, "Bluetooth", words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Bluetooth)), &mut |f| {
+            for (n, (d, v)) in rings.iter().enumerate() {
+                f.gap(if n > 0 { 7.0 } else { 0.0 });
+                f.add(20.0, |ui, r| {
+                    let col = device_color(*v, &c);
+                    ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, *v as f32 / 100.0, col, c.track);
+                    ui.p.icon(device_glyph(d.kind), r, 9.0, col);
+                });
+            }
+        });
+    }
+    let shown = symbols(st);
+    if !shown.is_empty() {
+        let words = status(st);
+        chunk(f, tr("Quick settings"), words.join(comma()), Some(words.join(" · ")), Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+            for (n, s) in shown.iter().enumerate() {
+                if n > 0 {
+                    // FORK: Android 17 distances; the battery has 1 dp of its own around it.
+                    let gap = match (shown[n - 1], s) {
+                        (Symbol::Microphone | Symbol::Camera, _) => 7.0,
+                        (_, Symbol::Battery) => signs::GAP + 1.0,
+                        _ => signs::GAP,
+                    };
+                    f.gap(gap);
+                }
+                match (s, &st.battery) {
+                    (Symbol::Microphone, _) => f.icon(g::MIC, 13.0, c.warn),
+                    (Symbol::Camera, _) => f.icon(g::CAMERA, 13.0, c.good),
+                    // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
+                    (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
+                    (Symbol::Network, _) => {
+                        let col = if st.net.online { c.text } else { c.dim };
+                        f.add(signs::WIFI_W, |ui, r| match net_glyph(st) {
+                            sign @ (g::ETHERNET | g::OFFLINE) => ui.p.icon(sign, r, 16.0, col),
+                            sign => signs::wifi(ui.p, r, (sign != g::WIFI[0] || st.net.wifi != Some(false)).then_some(st.net.bars as u32), col),
+                        });
+                    }
+                    (Symbol::Sound, _) => sound_sign(f, st),
+                    (Symbol::Battery, Some(b)) => {
+                        f.add(signs::battery_width(b), |ui, r| signs::battery(ui.p, r, b, &c, st.cfg.bar.battery_inside));
+                        if !st.cfg.bar.battery_inside {
+                            let low = b.percent <= Status::LOW && !b.plugged;
+                            let number = match st.cfg.status.battery_percent {
+                                Percentage::Always => true,
+                                Percentage::Low => low,
+                                Percentage::Never => false,
+                            };
+                            if number {
+                                f.gap(signs::GAP);
+                                f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 13.0 }, 600, c.text);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+    // FORK: Allow hiding the date in Settings -> Bar.
+    let date = if st.cfg.bar.show_date { st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date }) } else { String::new() };
+    // With everything hidden there would be no island left to click on.
+    let clock = st.cfg.status.shows(Symbol::Clock) || date.is_empty() && f.x == 6.0;
+    if !clock && date.is_empty() {
+        f.gap(6.0);
+        return;
+    }
+    let long = st.long_date(day) + &st.second(day).map_or(String::new(), |d| format!(" · {}", d.full));
+    let (name, opens) = if st.cfg.status.calendar { ("Calendar", What::Calendar) } else { ("Home", What::Home) };
+    chunk(f, tr(name), format!("{long}{}{}", comma(), st.clock(minutes(st.now))), Some(smooth_core::i18n::capital(&long)), Act::Toggle(opens), &mut |f| {
+        let (time, like) = (st.bar_clock(st.now), st.bar_clock(20 * 3600));
+        if f.down {
+            return lines(f, if clock { &time } else { "" }, &date);
+        }
+        if !clock {
+            return f.text(&date, 13.0, 400, c.dim);
+        }
+        if st.cfg.status.two_lines && !date.is_empty() {
+            let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
+            return f.add(w, |ui, r| {
+                ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
+                ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
+            });
+        }
+        if !date.is_empty() {
+            f.text(&date, 13.0, 400, c.dim);
+            f.gap(6.0);
+        }
+        f.sized(&time, &like, 13.0, 600, c.text);
+    });
+    f.gap(4.0);
+}
+
 /// What was done on GitHub today, and how much on each of the last seven days.
 fn week(st: &State, day: Date) -> (u32, [u8; 7]) {
     let on = |d: Date| st.github.iter().find(|x| x.0 == d);
@@ -1020,6 +1062,16 @@ pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
     }
 }
 
+// FORK: The buttons beside Start that are switched on.
+fn beside_start(st: &State) -> impl Iterator<Item = (bool, &'static str, &'static str, Drawn, Act)> {
+    let b = &st.cfg.bar;
+    [(b.search_icon, "search:", "Search", Drawn::Search, Act::WindowsSearch), (b.task_view_icon, "tasks:", "Task View", Drawn::TaskView, Act::TaskView)].into_iter().filter(|x| x.0)
+}
+/// What the Apps island takes before the first app.
+pub fn apps_least(st: &State) -> f32 {
+    10.0 + SLOT * (1 + beside_start(st).count()) as f32
+}
+
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, edge) = (f.c, edge(st));
     let icon = st.cfg.bar.icon_size;
@@ -1038,8 +1090,19 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             };
             ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
             let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
-            s.alt = Act::Open(What::Menu(Menu::System));
+            // FORK: Open Windows 11-style Win+X menu on Start button right-click.
+            s.alt = Act::Open(What::Menu(Menu::Start));
             s.pic = Some(START.into());
+        });
+    }
+    // FORK: The search and the Task View of Windows beside Start.
+    for (_, key, label, draw, act) in beside_start(st) {
+        f.add(SLOT, |ui, r| {
+            ui.out.sprites.push(Sprite { key: key.into(), r: cell(r, edge, 36.0, 32.0).center(icon, icon), draw, badge: None, magnify: true });
+            let s = ui.spot(cell(r, edge, 38.0, 34.0), tr(label), 11.0, act);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.tip = Some(tr(label).into());
+            s.pic = Some(key.into());
         });
     }
     let n = tasks.len().min(ctx.apps);
@@ -1131,6 +1194,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     f.gap(5.0);
+}
+
+// FORK: The speaker, wherever the bar shows it.
+fn sound_sign(f: &mut Flow, st: &State) {
+    let (c, s) = (f.c, &st.sound);
+    f.add(signs::SOUND_W, |ui, r| signs::sound(ui.p, r, (!s.muted).then_some(s.volume), if s.muted { c.dim } else { c.text }));
 }
 
 /// What an agent is up to.
@@ -1449,7 +1518,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                     *v
                 }
                 None => {
-                    f.icon(volume_glyph(st), 16.0, c.text);
+                    sound_sign(f, st);
                     if st.sound.muted {
                         0.0
                     } else {
@@ -1694,6 +1763,34 @@ pub fn code(ui: &mut Ui) {
     ui.button(b, Some(gl), l, if k.copied { Kind::Normal } else { Kind::Primary }, Act::CopyCode);
 }
 
+// FORK: Separate center volume pill used only when show_center_pill is false.
+// Matches the height (H) of the other islands and leaves upstream Pill untouched when enabled.
+pub fn volume_pill_active(st: &State) -> bool {
+    !st.cfg.bar.show_center_pill && st.volume_until.is_some_and(|t| t > std::time::Instant::now())
+}
+
+fn volume_pill_flow(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+    f.gap(14.0);
+    sound_sign(f, st);
+    f.gap(10.0);
+    f.add(120.0, |ui, r| {
+        let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
+        ui.p.fill(b, 3.0, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+    });
+    f.gap(10.0);
+    f.sized(&percent(v), "100%", 13.0, 600, c.text);
+    f.gap(14.0);
+}
+
+pub fn volume_pill_size(st: &State, sh: &Shared) -> (f32, f32) {
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H, down: false };
+    volume_pill_flow(&mut f, st);
+    (f.x.ceil(), H)
+}
+
 #[cfg(test)]
 mod tests {
     fn plain() -> smooth_platform::util::SystemLook {
@@ -1711,6 +1808,7 @@ mod tests {
         use super::*;
         let gfx = smooth_compose::Gfx::fonts().unwrap();
         let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.show_center_pill = true;
         let wide = |st: &State| size(st, &gfx, crate::ui::tests::screen(1080.0), Island::Pill).0;
         for name in ["Ada", "A name that takes a good deal more room"] {
             st.cfg.pill.words = name.into();
@@ -1928,5 +2026,31 @@ mod tests {
         assert_eq!(super::spaced("482913"), "482 913");
         assert_eq!(super::spaced("1234"), "1234");
         assert_eq!(super::spaced("AB-12-CD"), "AB-12-CD");
+    }
+
+    // FORK: Verify net_glyph immediately shows Wi-Fi Off even if a stale WLAN profile remains.
+    #[test]
+    fn net_glyph_reflects_wifi_radio_state() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.net.wifi = Some(false);
+        st.net.wireless = true;
+        st.net.name = "StaleWifi".into();
+        st.net.bars = 4;
+        assert_eq!(net_glyph(&st), g::WIFI[0]);
+
+        st.net.wireless = false;
+        st.net.name = "Ethernet".into();
+        assert_eq!(net_glyph(&st), g::ETHERNET);
+
+        st.net.wifi = Some(true);
+        st.net.name.clear();
+        assert_eq!(net_glyph(&st), g::OFFLINE);
+
+        st.net.wireless = true;
+        st.net.name = "Home".into();
+        st.net.bars = 2;
+        assert_eq!(net_glyph(&st), g::WIFI[2]);
     }
 }

@@ -87,6 +87,8 @@ pub enum Menu {
     Bar,
     /// The tools of Windows, as under Win+X.
     System,
+    // FORK: Windows 11-style Win+X context menu for right-clicking the Start button.
+    Start,
     Power,
     /// The languages to choose from.
     Language,
@@ -126,6 +128,8 @@ pub enum Menu {
     /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
     Program(os::stats::Process),
     End(os::stats::Process),
+    // FORK: View switcher dropdown for the Win11 Start menu All section.
+    StartView,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +142,7 @@ pub enum Page {
     /// Their icons on the bar, their windows and the switching between them.
     Apps,
     Home,
+    // FORK: Dedicated Quick settings customization page.
     Quick,
     Search,
     Alerts,
@@ -271,6 +276,8 @@ pub enum Act {
     /// Go to a letter in all apps.
     Letter(char),
     MoveOut(u32, String),
+    // FORK: Open or close a Start menu subfolder in the Win11 layout.
+    StartFolder(Option<String>),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -291,6 +298,8 @@ pub enum Act {
     Hush(String, bool),
     /// Let go of the drive with that number, so that it can be pulled out.
     Eject(u32),
+    // FORK: The search of Windows itself. (Task View reuses upstream Act::TaskView.)
+    WindowsSearch,
     CloseWindow(isize),
     Media(os::media::Cmd),
     Timer(i64),
@@ -367,8 +376,14 @@ pub enum Act {
     Quiet(bool),
     /// Type with this layout.
     Keyboard(isize),
+    // FORK: Kept unused while Power & battery hides Mode and Plan rows, for clean upstream merges.
+    #[allow(dead_code)]
     Mode(os::power::Mode),
+    #[allow(dead_code)]
     Plan(u128),
+    // FORK: Instant Energy saver toggle, plus persistent elevated admin mode. (Night light reuses upstream Act::Night.)
+    EnergySaver(bool),
+    AdminMode(bool),
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
@@ -377,6 +392,8 @@ pub enum Act {
     /// As administrator?
     Terminal(bool),
     Url(String),
+    // FORK: Launch an executable elevated (used by Windows PowerShell (Admin)).
+    RunAdmin(String),
     Reveal(String),
     /// Take a file off the list of those opened last. The file itself stays.
     Unlist(String),
@@ -667,6 +684,8 @@ pub struct State {
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
     pub can_hibernate: bool,
+    // FORK: Live Energy saver state.
+    pub energy_saver: bool,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     /// Whether Windows and the apps are dark.
@@ -762,6 +781,8 @@ pub struct State {
     pub peek: bool,
     /// Whether Windows can read words in pictures; asked when it first matters.
     pub reads: Option<bool>,
+    // FORK: Currently expanded Start menu subfolder in the Win11 layout.
+    pub win11_folder: Option<String>,
     pub screen_day: i64,
     /// The network whose password is asked for.
     pub wifi_ask: Option<String>,
@@ -793,6 +814,8 @@ pub struct State {
     pub installed: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
+    // FORK: Whether this Smooth process is currently running elevated.
+    pub is_admin: bool,
 }
 
 /// A screen, as the settings list it.
@@ -888,6 +911,7 @@ impl State {
             battery: None,
             saver: 0,
             can_hibernate: false,
+            energy_saver: false,
             screens: vec![],
             mode: None,
             all_dark: false,
@@ -954,6 +978,8 @@ impl State {
             selected: 0,
             peek: false,
             reads: None,
+            // FORK: Start at top-level Start menu view.
+            win11_folder: None,
             screen_day: 0,
             wifi_ask: None,
             wifi_show: false,
@@ -972,6 +998,7 @@ impl State {
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
+            is_admin: false,
         }
     }
     /// Whether things move, or are where they belong at once.

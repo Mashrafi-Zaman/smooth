@@ -1,6 +1,6 @@
 //! Battery, power modes and plans, screen brightness.
 use crate::Post;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 use windows::core::*;
@@ -11,6 +11,8 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
 use windows::Win32::System::SystemServices::{GUID_POWERSCHEME_PERSONALITY, NO_SUBGROUP_GUID};
+// FORK: Needed for Night Light CloudStore registry access.
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::IO::DeviceIoControl;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +159,140 @@ pub fn schemes(post: Post<(Option<Mode>, Vec<Plan>)>) -> Sender<Pick> {
         }
     });
     tx
+}
+
+// FORK: Instant Windows Energy Saver toggle via SUB_ENERGYSAVER / ESBATTTHRESHOLD (works on AC and DC).
+const SUB_ENERGYSAVER: GUID = GUID::from_u128(0xde830923_a562_41af_a086_e3a2c6bad2da);
+const ESBATTTHRESHOLD: GUID = GUID::from_u128(0xe69653ca_cf7f_4f05_aa73_cb833fa90ad4);
+static PREV_AC_THRESHOLD: AtomicU32 = AtomicU32::new(u32::MAX);
+static PREV_DC_THRESHOLD: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn active_scheme() -> Option<GUID> {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
+            let g = *p;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            Some(g)
+        } else {
+            None
+        }
+    }
+}
+
+fn read_es_thresholds(scheme: &GUID) -> (Option<u32>, Option<u32>) {
+    unsafe {
+        let (mut ac, mut dc) = (0u32, 0u32);
+        let ac_ok = PowerReadACValueIndex(None, Some(scheme), Some(&SUB_ENERGYSAVER), Some(&ESBATTTHRESHOLD), &mut ac) == ERROR_SUCCESS;
+        let dc_ok = PowerReadDCValueIndex(None, Some(scheme), Some(&SUB_ENERGYSAVER), Some(&ESBATTTHRESHOLD), &mut dc) == 0;
+        (ac_ok.then_some(ac), dc_ok.then_some(dc))
+    }
+}
+
+/// Returns whether Windows Energy Saver is currently active (or forced on via 100% threshold).
+pub fn energy_saver() -> bool {
+    let b = battery();
+    if b.is_some_and(|x| x.saver) {
+        return true;
+    }
+    let Some(scheme) = active_scheme() else { return false };
+    let (ac, dc) = read_es_thresholds(&scheme);
+    let on_ac = b.is_none_or(|x| x.plugged);
+    if on_ac {
+        ac.is_some_and(|v| v >= 100)
+    } else {
+        dc.is_some_and(|v| v >= 100)
+    }
+}
+
+/// Immediately enables or disables Windows Energy Saver on both battery and plugged-in power.
+pub fn set_energy_saver(on: bool) -> bool {
+    let Some(scheme) = active_scheme() else { return false };
+    let (cur_ac, cur_dc) = read_es_thresholds(&scheme);
+    let (ac, dc) = if on {
+        if let Some(v) = cur_ac.filter(|&v| v < 100) {
+            PREV_AC_THRESHOLD.store(v, Ordering::Relaxed);
+        }
+        if let Some(v) = cur_dc.filter(|&v| v < 100) {
+            PREV_DC_THRESHOLD.store(v, Ordering::Relaxed);
+        }
+        (100, 100)
+    } else {
+        let prev_ac = PREV_AC_THRESHOLD.load(Ordering::Relaxed);
+        let prev_dc = PREV_DC_THRESHOLD.load(Ordering::Relaxed);
+        (if prev_ac < 100 { prev_ac } else { 0 }, if prev_dc < 100 { prev_dc } else { 30 })
+    };
+    unsafe {
+        let _ = PowerWriteACValueIndex(None, &scheme, Some(&SUB_ENERGYSAVER), Some(&ESBATTTHRESHOLD), ac);
+        let _ = PowerWriteDCValueIndex(None, &scheme, Some(&SUB_ENERGYSAVER), Some(&ESBATTTHRESHOLD), dc);
+        PowerSetActiveScheme(None, Some(&scheme)).is_ok()
+    }
+}
+
+// FORK: Instant Windows Night Light toggle via CloudStore state blob.
+const NIGHT_LIGHT_PATHS: &[&str] = &[
+    r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate",
+    r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount\$$windows.data.bluelightreduction.bluelightreductionstate\Current",
+];
+
+fn night_light_key() -> Option<(&'static str, Vec<u8>)> {
+    NIGHT_LIGHT_PATHS.iter().copied().find_map(|p| crate::util::reg_bytes(HKEY_CURRENT_USER, p, "Data").map(|b| (p, b)))
+}
+
+fn night_light_is_on(data: &[u8]) -> bool {
+    data.len() > 24 && data[23] == 0x10 && data[24] == 0x00
+}
+
+fn bump_cloudstore_timestamp(data: &mut [u8]) {
+    let mut i = 10;
+    while i < 15 && i < data.len() {
+        let cont = data[i] & 0x80;
+        let val = data[i] & 0x7F;
+        if val < 0x7F {
+            data[i] = cont | (val + 1);
+            return;
+        }
+        data[i] = cont;
+        i += 1;
+    }
+}
+
+fn night_light_bytes(data: &[u8], on: bool) -> Option<Vec<u8>> {
+    if data.len() < 25 || data[0] != 0x43 || data[1] != 0x42 || data[18] < 0x10 {
+        return None;
+    }
+    let cur = night_light_is_on(data);
+    if cur == on {
+        return Some(data.to_vec());
+    }
+    let mut out = if on {
+        let mut v = Vec::with_capacity(data.len() + 2);
+        v.extend_from_slice(&data[..23]);
+        v.extend_from_slice(&[0x10, 0x00]);
+        v.extend_from_slice(&data[23..]);
+        v[18] = data[18].saturating_add(2);
+        v
+    } else {
+        let mut v = Vec::with_capacity(data.len() - 2);
+        v.extend_from_slice(&data[..23]);
+        v.extend_from_slice(&data[25..]);
+        v[18] = data[18].saturating_sub(2);
+        v
+    };
+    bump_cloudstore_timestamp(&mut out);
+    Some(out)
+}
+
+/// Returns whether Windows Night Light is enabled, or `None` if the CloudStore state key is absent.
+pub fn night_light() -> Option<bool> {
+    night_light_key().map(|(_, b)| night_light_is_on(&b))
+}
+
+/// Toggles Windows Night Light directly via the CloudStore registry state.
+pub fn set_night_light(on: bool) -> bool {
+    let Some((path, data)) = night_light_key() else { return false };
+    let Some(next) = night_light_bytes(&data, on) else { return false };
+    crate::util::reg_set_bytes(HKEY_CURRENT_USER, path, "Data", &next).is_ok()
 }
 
 /// One screen whose brightness can be changed, 0–1.
@@ -481,5 +617,29 @@ mod tests {
     #[test]
     fn structures_have_the_size_windows_expects() {
         assert_eq!((size_of::<ColorInfo>(), size_of::<SetWhite>()), (36, 28));
+    }
+    // FORK: Verify Night Light CloudStore binary state transformations.
+    #[test]
+    fn night_light_bytes_toggle_round_trip() {
+        let off: [u8; 41] = [
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0x80, 0xFE, 0x80, 0x80, 0x01, 0x2A, 0x2B, 0x0E, 0x13, 0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert!(!night_light_is_on(&off));
+        assert_eq!(night_light_bytes(&off, false).unwrap(), off);
+        let on = night_light_bytes(&off, true).unwrap();
+        assert_eq!(on.len(), 43);
+        assert!(night_light_is_on(&on));
+        assert_eq!(on[18], 0x15);
+        assert_eq!(&on[23..25], &[0x10, 0x00]);
+        assert_eq!(on[10], 0x81);
+        assert_eq!(on[11], 0xFE);
+        assert_eq!(night_light_bytes(&on, true).unwrap(), on);
+        let back = night_light_bytes(&on, false).unwrap();
+        assert_eq!(back.len(), 41);
+        assert!(!night_light_is_on(&back));
+        assert_eq!(back[18], 0x13);
+        assert_eq!(back[10], 0x82);
+        assert!(night_light_bytes(&[0, 1, 2], true).is_none());
     }
 }

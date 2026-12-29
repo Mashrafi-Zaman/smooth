@@ -99,6 +99,13 @@ impl App {
             self.at_desks(|| desks::go(to - now));
         }
     }
+    /// FORK: Have Windows carry out Win and `key`. Pressed again, it closes what it opened.
+    fn windows_shortcut(&mut self, key: char, name: &str) {
+        self.close(false);
+        if !smooth_platform::keys::windows_shortcut(key) {
+            self.say(name, tr("That did not work"));
+        }
+    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
@@ -227,6 +234,11 @@ impl App {
             Act::MoveOut(id, app) => self.arrange(|p| {
                 p.move_out(id, &app);
             }),
+            // FORK: Switch into or out of a Start menu subfolder in the Win11 layout.
+            Act::StartFolder(folder) => {
+                self.st.win11_folder = folder;
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -286,6 +298,8 @@ impl App {
             Act::NewDesktop => self.at_desks(desks::add),
             Act::CloseDesktop => self.at_desks(desks::close),
             Act::TaskView => self.at_desks(desks::task_view),
+            // FORK: Windows Search button beside Start.
+            Act::WindowsSearch => self.windows_shortcut('S', tr("Search")),
             Act::EmptyRecycleBin => {
                 self.expect();
                 self.close(false);
@@ -629,6 +643,38 @@ impl App {
                 let _ = self.to.power.send(power::Pick::Plan(id));
                 self.dirty |= topic::POWER;
             }
+            // FORK: Toggle Windows Energy Saver immediately (AC & DC) without opening Settings.
+            Act::EnergySaver(on) => {
+                power::set_energy_saver(on);
+                self.st.energy_saver = power::energy_saver();
+                self.st.battery = power::battery();
+                self.dirty |= topic::POWER;
+            }
+            // FORK: Enable or disable persistent elevated launch via a HighestAvailable logon task.
+            Act::AdminMode(on) => {
+                self.set(|c| {
+                    c.general.run_as_admin = on;
+                    c.general.admin_prompted = true;
+                });
+                if on {
+                    if crate::install::is_admin() {
+                        if let Err(e) = crate::install::register_admin_task(&std::env::current_exe().unwrap_or_default()) {
+                            self.say(tr("That did not work"), &e.message());
+                        }
+                    } else if crate::install::relaunch_elevated("--enable-admin") {
+                        self.quit();
+                        return;
+                    }
+                } else {
+                    crate::install::remove_admin_task();
+                    if self.st.autostart {
+                        let _ = crate::install::set_autostart(true, false);
+                    }
+                }
+                self.st.is_admin = crate::install::is_admin();
+                self.st.autostart = crate::install::autostart();
+                self.dirty |= topic::VIEW;
+            }
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());
@@ -678,6 +724,14 @@ impl App {
                 self.dirty |= topic::SEARCH;
                 jobs::forget_recent(&self.link, p);
             }
+            // FORK: Launch an elevated executable (e.g. Windows PowerShell (Admin)).
+            Act::RunAdmin(cmd) => {
+                self.expect();
+                self.close(false);
+                util::thread("run-admin", move || {
+                    util::run(&cmd, "", true);
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -705,7 +759,7 @@ impl App {
             Act::Here => jobs::here(&self.link),
             Act::Set(f) => self.set(|c| f(c)),
             Act::Autostart(on) => {
-                if let Err(e) = crate::install::set_autostart(on) {
+                if let Err(e) = crate::install::set_autostart(on, self.st.cfg.general.run_as_admin) {
                     self.say(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();

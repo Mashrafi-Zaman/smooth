@@ -59,6 +59,15 @@ fn main() {
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
         "" | "--try" => run(first == "--try"),
+        // FORK: One-time elevated setup that persists a HighestAvailable logon task and continues running elevated.
+        "--enable-admin" => {
+            if let Err(e) = install::enable_admin_mode() {
+                install::failed(&e);
+            }
+            run(false);
+        }
+        "--register-admin-task" => end(install::register_admin_task(&std::env::current_exe().unwrap_or_default())),
+        "--remove-admin-task" => install::remove_admin_task(),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -88,6 +97,25 @@ fn main() {
 }
 
 fn run(trial: bool) {
+    // FORK: Prompt for UAC once on first normal launch so Smooth stays permanently elevated across reboots.
+    if !trial && std::env::var_os("SMOOTH_TEST").is_none() {
+        let cfg_path = util::data_dir().join("config.toml");
+        let mut cfg = smooth_core::config::Config::load(&cfg_path);
+        if cfg.general.run_as_admin {
+            if install::is_admin() {
+                if !install::admin_task_exists() {
+                    let _ = install::register_admin_task(&std::env::current_exe().unwrap_or_default());
+                }
+            } else if !cfg.general.admin_prompted {
+                cfg.general.admin_prompted = true;
+                let _ = std::fs::create_dir_all(util::data_dir());
+                let _ = cfg.save(&cfg_path);
+                if install::relaunch_elevated("--enable-admin") {
+                    return;
+                }
+            }
+        }
+    }
     let since = Instant::now();
     while !guard::alone() {
         // One that is about to end no longer answers. Then this one takes its place.

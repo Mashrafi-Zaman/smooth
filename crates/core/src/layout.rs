@@ -134,7 +134,6 @@ pub fn drop_at<K: Copy>(parts: [&[Item<K>]; 3], held: Item<K>, x: f32, now: (usi
 }
 
 /// One island of a bar takes a different width, and those it would touch make room. `hold` says which
-/// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let Some(p) = row.iter().find(|p| p.kind == who) else { return row.to_vec() };
     let last = (width - margin - w).max(margin);

@@ -28,6 +28,8 @@ const NOTE: char = '\u{1}';
 const NOTE_H: f32 = 22.0;
 /// Leaves the place of the icon empty.
 const NONE: char = '\0';
+// FORK: Marks a text-only row (used by the Win+X Start button menu).
+const PLAIN: char = '\u{0001}';
 
 /// Names what the uninstaller belongs to, which may be more than the app that was clicked.
 pub fn question(st: &State, id: &str) -> String {
@@ -248,6 +250,32 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        // FORK: Windows 11-style Start button right-click (Win+X) menu.
+        Menu::Start => {
+            let p = |label: &str, act| Some(Item { glyph: PLAIN, label: label.into(), act, bad: false });
+            vec![
+                p(tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
+                p(tr("Mobility Center"), Act::Url("mblctr.exe".into())),
+                p(tr("Power Options"), Act::Url("ms-settings:powersleep".into())),
+                p(tr("Event Viewer"), Act::Url("eventvwr.msc".into())),
+                p(tr("System"), Act::Url("ms-settings:about".into())),
+                p(tr("Device Manager"), Act::Url("devmgmt.msc".into())),
+                p(tr("Network Connections"), Act::Url("ncpa.cpl".into())),
+                p(tr("Disk Management"), Act::Url("diskmgmt.msc".into())),
+                p(tr("Computer Management"), Act::Url("compmgmt.msc".into())),
+                p(tr("Windows PowerShell"), Act::Url("powershell.exe".into())),
+                p(tr("Windows PowerShell (Admin)"), Act::RunAdmin("powershell.exe".into())),
+                None,
+                p(tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+                p(tr("Settings"), Act::Url("ms-settings:".into())),
+                p(tr("File Explorer"), Act::Url("explorer.exe".into())),
+                p(tr("Search"), Act::Open(What::Start)),
+                p(tr("Run"), Act::RunDialog),
+                None,
+                p(tr("Shut down or sign out"), Act::Open(What::Menu(Menu::Power))),
+                p(tr("Desktop"), Act::ShowDesktop),
+            ]
+        }
         Menu::Screens => {
             let now = st.only().map(|d| &d.key);
             let line = |key: Option<&String>, label: &str| i(if now == key { g::CHECK } else { NONE }, label, Act::Only(key.cloned()));
@@ -342,6 +370,15 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        // FORK: Dropdown menu for switching Win11 Start menu All view between Grid and List.
+        Menu::StartView => {
+            use smooth_core::config::StartAllView;
+            let cur = st.cfg.search.start_all_view;
+            vec![
+                i(if cur == StartAllView::Grid { g::CHECK } else { NONE }, tr("Grid"), Act::Set(std::rc::Rc::new(|c| c.search.start_all_view = StartAllView::Grid))),
+                i(if cur == StartAllView::List { g::CHECK } else { NONE }, tr("List"), Act::Set(std::rc::Rc::new(|c| c.search.start_all_view = StartAllView::List))),
+            ]
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![
@@ -428,6 +465,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
         return (n.min(LETTERS) as f32 * LETTER + 14.0, n.div_ceil(LETTERS) as f32 * LETTER + 14.0);
     }
     let v = items(st, ctx, m);
+    let plain = matches!(m, Menu::Start);
     let w = v.iter().flatten().map(|i| match i.glyph {
         QUESTION => sh.measure(&i.label, 13.0, 600, None).0 - 28.0,
         NOTE => sh.measure(&i.label, 12.0, 400, None).0 - 28.0,
@@ -436,8 +474,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let cols = columns(m);
     let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_)) { 400.0 } else { 320.0 });
     let first = &v[..v.len().div_ceil(cols)];
-    let h = if scrolls(m) { height(&v, ROW).min(SEEN) } else { height(first, row_height(ctx, first)) };
-    ((w.ceil() + 54.0) * cols as f32 + 14.0, h + 14.0)
+    let row_h = if plain { 30.0 } else { row_height(ctx, first) };
+    let h = if scrolls(m) { height(&v, ROW).min(SEEN) } else { height(first, row_h) };
+    let pad = if plain { 34.0 } else { 54.0 };
+    ((w.ceil() + pad) * cols as f32 + 14.0, h + 14.0)
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
@@ -477,14 +517,20 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        let submenu = matches!(i.act, Act::Open(What::Menu(Menu::Power)));
+        ui.spot(r, &i.label, if i.glyph == PLAIN { 8.0 } else { 11.0 }, i.act);
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
-        let place = q.cut_left(16.0);
-        if i.glyph != NONE {
-            ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
+        if i.glyph != PLAIN {
+            let place = q.cut_left(16.0);
+            if i.glyph != NONE {
+                ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
+            }
+            q.cut_left(12.0);
         }
-        q.cut_left(12.0);
+        if submenu && i.glyph == PLAIN {
+            ui.p.icon(g::RIGHT, q.cut_right(14.0), 10.0, c.dim);
+        }
         ui.text(&i.label, q, 13.0, 400, col);
     }
 }

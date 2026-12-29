@@ -388,10 +388,14 @@ impl Scan {
         }
     }
     fn next(rx: &Receiver<Cmd>, until: Option<Instant>) -> Option<Cmd> {
-        let Some(until) = until else { return rx.recv().ok() };
-        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        // FORK: Poll network status and signal bars every 3s when idle so the bar icon stays real-time.
+        let (wait, fallback) = match until {
+            Some(t) => (t.saturating_duration_since(Instant::now()), Cmd::Scanned(t)),
+            None => (Duration::from_secs(3), Cmd::Refresh),
+        };
+        match rx.recv_timeout(wait) {
             Ok(c) => Some(c),
-            Err(RecvTimeoutError::Timeout) => Some(Cmd::Scanned(until)),
+            Err(RecvTimeoutError::Timeout) => Some(fallback),
             Err(RecvTimeoutError::Disconnected) => None,
         }
     }
@@ -677,11 +681,15 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                 }
                 _ => {}
             }
-            status(&mut net);
+            // FORK: Read radio states first so stale WLAN profiles are cleared immediately when Wi-Fi is off.
             let all = radios();
             let on = |k| all.iter().find(|r| is(r, k)).map(sends);
             (net.wifi, net.bluetooth, net.airplane) = (on(RadioKind::WiFi), on(RadioKind::Bluetooth), out(&resting(&all)));
             net.flight = flight && net.airplane == Some(true) || crate::util::reg_u32(HKEY_LOCAL_MACHINE, AIRPLANE, "") == Some(1);
+            status(&mut net);
+            if net.wifi == Some(false) && net.wireless {
+                (net.online, net.name, net.wireless, net.bars) = (false, String::new(), false, 0);
+            }
             if watch.hotspot {
                 net.hotspot = hotspot::get();
             }

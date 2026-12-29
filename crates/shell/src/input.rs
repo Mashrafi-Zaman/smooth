@@ -763,8 +763,10 @@ impl App {
     }
     /// What was pressed gives way and lights up at that point; `None` when it is let go.
     fn feel(&mut self, n: usize, slot: Slot, place: Place, at: Option<(f32, f32)>) {
+        let ov_scale = self.screens[n].scale;
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
-            s.page.press(cx, place, at.map(|(x, y)| (x - s.rect.x, y - s.rect.y)))?;
+            let k = ov_scale / s.scale;
+            s.page.press(cx, place, at.map(|(x, y)| (x * k - s.rect.x, y * k - s.rect.y)))?;
             match s.page.spot(place).and_then(|p| p.pic.as_ref()) {
                 Some(key) => s.page.poke(cx, key, if at.is_some() { Poke::Down } else { Poke::Up }),
                 None => Ok(()),
@@ -1020,7 +1022,8 @@ impl App {
     fn drag_app(&mut self, n: usize, x: f32) {
         let Grab::App(key, _) = &self.grab else { return };
         let key = key.clone();
-        let (scale, edge) = (self.screens[n].scale, self.screens[n].edge);
+        let (ov_scale, bar_scale, edge) = (self.screens[n].scale, self.screens[n].bar_scale, self.screens[n].edge);
+        let sx = x * ov_scale / bar_scale;
         let Some(s) = self.screens[n].surface(Slot::Bar(Island::Apps)) else { return };
         let start = edge.turn((s.rect.x, s.rect.y)).0;
         // In the order of the icons, which can be from right to left.
@@ -1029,10 +1032,10 @@ impl App {
         let Some(from) = all.iter().position(|c| *c.1 == key) else { return };
         let centres: Vec<(String, f32)> = all.iter().map(|(p, _, id)| (id.to_string(), way * (edge.turn(p.r.center_point()).0 + start))).collect();
         // Not over the Start button or another island.
-        let at = way * (way * x).clamp(centres[0].1, centres[centres.len() - 1].1) - start;
-        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.carry(edge, &key, at, scale));
+        let at = way * (way * sx).clamp(centres[0].1, centres[centres.len() - 1].1) - start;
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.carry(edge, &key, at, bar_scale));
         // The others make room.
-        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, way * x);
+        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, way * sx);
         // The windows of an app stay together.
         if centres[to].0 != centres[from].0 {
             let place = |st: &State, k: &str| st.order.iter().position(|o| o == k);
@@ -1468,6 +1471,11 @@ impl App {
                         self.forget_password();
                         self.dirty |= topic::VIEW;
                     }
+                    // FORK: Escape inside an open Win11 Start subfolder returns to the All apps list first.
+                    _ if self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => {
+                        self.st.start_folder = None;
+                        self.dirty |= topic::VIEW | topic::SEARCH;
+                    }
                     _ => self.close(true),
                 }
                 return;
@@ -1758,8 +1766,8 @@ impl App {
         if self.st.field.is_some() {
             if let Some((n, slot)) = self.front() {
                 let s = &self.screens[n];
-                if let Some(r) = s.surface(slot).and_then(|f| Some(f.page.caret()?.offset(f.rect.x, f.rect.y))) {
-                    let r = crate::surface::px(r, s.scale);
+                if let Some((r, sk)) = s.surface(slot).and_then(|f| Some((f.page.caret()?.offset(f.rect.x, f.rect.y), f.scale))) {
+                    let r = crate::surface::px(r, sk);
                     win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                 }
             }

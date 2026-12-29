@@ -450,6 +450,73 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// FORK: The nearest place that falls on whole pixels, so that straight edges are sharp at every scale.
+    pub fn snap(&self, x: f32, y: f32) -> (f32, f32) {
+        let on = |v: f32, by: f32, from: f32| ((v * by + from).round() - from) / by;
+        (on(x, self.base.M11, self.base.M31), on(y, self.base.M22, self.base.M32))
+    }
+    /// FORK: A line through the points, with round ends and corners.
+    pub fn line(&self, at: &[(f32, f32)], width: f32, col: Color) {
+        let Some((first, rest)) = at.split_first() else { return };
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for q in rest {
+                s.AddLine(v2(q.0, q.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// FORK: The filled area of an SVG path, moved to `at` and scaled by `k`. Knows the absolute commands M, L, H, V, C, Q and Z.
+    pub fn outline(&self, path: &str, at: (f32, f32), k: (f32, f32), col: Color) {
+        let g = self.path(|s| unsafe {
+            s.SetFillMode(D2D1_FILL_MODE_WINDING);
+            let p = |x: f32, y: f32| v2(at.0 + x * k.0, at.1 + y * k.1);
+            let (mut x, mut y, mut open) = (0.0, 0.0, false);
+            let mut rest = path;
+            while let Some(c) = rest.chars().next() {
+                rest = &rest[c.len_utf8()..];
+                let end = rest.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(rest.len());
+                let n: Vec<f32> = rest[..end].split([' ', ',']).filter_map(|v| v.parse().ok()).collect();
+                rest = &rest[end..];
+                if open && matches!(c, 'M' | 'Z') {
+                    s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    open = false;
+                }
+                let size = match c {
+                    'H' | 'V' => 1,
+                    'M' | 'L' => 2,
+                    'Q' => 4,
+                    'C' => 6,
+                    _ => continue,
+                };
+                for n in n.chunks_exact(size) {
+                    (x, y) = match c {
+                        'H' => (n[0], y),
+                        'V' => (x, n[0]),
+                        _ => (n[size - 2], n[size - 1]),
+                    };
+                    match c {
+                        'M' => {
+                            s.BeginFigure(p(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                            open = true;
+                        }
+                        'Q' => s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: p(n[0], n[1]), point2: p(x, y) }),
+                        'C' => s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: p(n[0], n[1]), point2: p(n[2], n[3]), point3: p(x, y) }),
+                        _ => s.AddLine(p(x, y)),
+                    }
+                }
+            }
+            if open {
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {

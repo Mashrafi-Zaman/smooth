@@ -462,6 +462,12 @@ fn held(keys: &[VIRTUAL_KEY]) -> bool {
 pub(crate) fn ctrl_esc() -> bool {
     unsafe { SendInput(&[press(VK_CONTROL, false), press(VK_ESCAPE, false), press(VK_ESCAPE, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32) == 4 }
 }
+/// FORK: Press Win and `key`, a capital letter or a tab, for Windows itself: our own shortcuts do not see it. False if Windows did not take it.
+pub fn windows_shortcut(key: char) -> bool {
+    let k = VIRTUAL_KEY(key as u16);
+    let all = [press(VK_LWIN, false), press(k, false), press(k, true), press(VK_LWIN, true)];
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) == all.len() as u32 }
+}
 /// Press Ctrl+V for the user.
 pub fn paste() {
     unsafe {
