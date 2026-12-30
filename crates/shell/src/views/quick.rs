@@ -400,7 +400,7 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Power => {
             let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
-            let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
+            let saver = st.energy_saver || st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
             wide(ui, r, t, if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, open(Quick::Power), Some(open(Quick::Power)));
         }
         Tile::Vpn => {
@@ -434,8 +434,11 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::DarkMode => (Some(st.all_dark), Act::AllDark(!st.all_dark)),
         Tile::Airplane => (st.net.airplane, st.net.airplane.map_or(page(t), |on| Act::Airplane(!on))),
         Tile::Hotspot => (st.net.hotspot, st.net.hotspot.map_or(page(t), |on| Act::Hotspot(!on))),
-        // Windows lets nobody else switch it.
-        Tile::BatterySaver => (st.battery.map(|b| b.saver), page(t)),
+        // FORK: Toggle Windows Energy Saver immediately (AC & DC) instead of opening Settings.
+        Tile::BatterySaver => {
+            let on = st.energy_saver || st.battery.is_some_and(|b| b.saver);
+            (Some(on), Act::EnergySaver(!on))
+        }
         Tile::Microphones => {
             let quiet = st.sound.quiet == Some(true);
             (glyph, name) = if quiet { (g::MIC_OFF, tr("Muted")) } else { (g::MIC, tr("Microphone")) };
@@ -1028,5 +1031,21 @@ mod tests {
         let empty = size(&st, ctx, Quick::Main);
         assert_eq!(empty.0, W);
         assert_eq!(empty.1, PAD * 2.0 + 48.0);
+    }
+
+    // FORK: Verify BatterySaver tile toggles EnergySaver instantaneously instead of opening Settings.
+    #[test]
+    fn battery_saver_tile_toggles_energy_saver() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.energy_saver = false;
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        use crate::ui::tests::Easel;
+        let easel = Easel::new();
+        let out_off = easel.draw(&st, ctx, (100.0, 66.0), |ui| small_tile(ui, rect(0.0, 0.0, 100.0, 66.0), Tile::BatterySaver));
+        assert!(matches!(out_off.spots[0].act, Act::EnergySaver(true)));
+        st.energy_saver = true;
+        let out_on = easel.draw(&st, ctx, (100.0, 66.0), |ui| small_tile(ui, rect(0.0, 0.0, 100.0, 66.0), Tile::BatterySaver));
+        assert!(matches!(out_on.spots[0].act, Act::EnergySaver(false)));
     }
 }

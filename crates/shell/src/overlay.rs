@@ -1180,7 +1180,7 @@ impl Overlay {
             let over = s.page.out.spots.iter().find(|p| p.drag.is_some() && p.r.inset(-2.0, -2.0).offset(s.rect.x, s.rect.y).contains(x, y));
             return over.and_then(|p| p.drag.clone()).map_or(TrayDrop::Keep, TrayDrop::Among);
         }
-        let islands = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| b.1.rect);
+        let islands = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.in_overlay(&b.1, b.1.rect));
         let Some(all) = islands.reduce(|a, r| rect(a.x.min(r.x), a.y.min(r.y), a.right().max(r.right()) - a.x.min(r.x), a.bottom().max(r.bottom()) - a.y.min(r.y))) else { return TrayDrop::Keep };
         if !all.inset(-12.0, -12.0).contains(x, y) {
             return if pinned { TrayDrop::Out } else { TrayDrop::Keep };
@@ -1190,10 +1190,10 @@ impl Overlay {
         if others.is_empty() {
             return if pinned { TrayDrop::Keep } else { TrayDrop::Pin(None) };
         }
-        let Some(tray) = self.surface(Slot::Bar(Island::Tray)).filter(|s| s.rect.inset(-14.0, -14.0).contains(x, y)) else { return TrayDrop::Keep };
+        let Some(tray) = self.surface(Slot::Bar(Island::Tray)).filter(|s| self.in_overlay(s, s.rect).inset(-14.0, -14.0).contains(x, y)) else { return TrayDrop::Keep };
         // The gap for the one on the pointer does not count.
         let along = |p: (f32, f32)| self.edge.turn(p).0 * if layout::mirrored(st) { -1.0 } else { 1.0 };
-        let centres = tray.page.out.spots.iter().filter_map(|p| Some((p.drag.as_ref()?, along(p.r.offset(tray.rect.x, tray.rect.y).center_point())))).filter(|p| p.0 != key);
+        let centres = tray.page.out.spots.iter().filter_map(|p| Some((p.drag.as_ref()?, along(self.in_overlay(tray, p.r.offset(tray.rect.x, tray.rect.y)).center_point())))).filter(|p| p.0 != key);
         TrayDrop::Pin(centres.filter(|p| p.1 > along((x, y))).map(|p| p.0.clone()).next())
     }
     /// What is at a point, from the top layer down.
@@ -1269,8 +1269,10 @@ impl Overlay {
     /// Where an island goes to be over the edge of the screen, `pull` pixels to the side. A pill that lies on an upright bar
     /// is deeper than all others.
     fn away(&self, st: &State, r: Rect, pull: f32, scale: f32) -> Away {
-        let far = if self.edge.upright() { r.w.max(views::bar::PILL_H) + 22.0 } else { 68.0 } + st.cfg.bar.distance;
-        let ((x, y), (dx, dy)) = (self.edge.inward(-far * self.scale), self.edge.turn((pull, 0.0)));
+        // FORK: Include positive vertical panel_offset and use bar_scale so auto-hide always clears the screen edge.
+        let off = if self.edge.upright() { 0.0 } else { st.cfg.look.panel_offset.max(0) as f32 };
+        let far = if self.edge.upright() { r.w.max(views::bar::PILL_H) + 22.0 } else { 68.0 + off } + st.cfg.bar.distance;
+        let ((x, y), (dx, dy)) = (self.edge.inward(-far * self.bar_scale.max(self.scale)), self.edge.turn((pull, 0.0)));
         Away { x: x + dx, y: y + dy, scale }
     }
     /// Send islands over the edge (`false`) or bring them back (`true`), in a wave that starts at
@@ -1283,10 +1285,10 @@ impl Overlay {
         // The pill alone comes out from below itself.
         let far = |s: Seat| if self.alone || sync { 0.0 } else { (s.at - x).max(x - s.end()).max(0.0) };
         let list: Vec<_> = self.bar.iter().filter_map(|(i, s)| Some((*i, s, &self.carriers.iter().find(|c| c.0 == *i)?.1, which(*i)?))).collect();
-        let (first, last) = list.iter().map(|l| far(self.seat(l.1.rect))).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
+        let (first, last) = list.iter().map(|l| far(self.seat(self.in_overlay(l.1, l.1.rect)))).fold((f32::MAX, 0.0f32), |a, f| (a.0.min(f), a.1.max(f)));
         let mut longest = Duration::ZERO;
         for (i, s, c, on) in list {
-            let place = self.seat(s.rect);
+            let place = self.seat(self.in_overlay(s, s.rect));
             let f = far(place);
             // Gathered under the pointer, from where they spread out.
             let pull = if self.alone || sync { 0.0 } else { ((x - place.middle()) * 0.24).clamp(-150.0, 150.0) * self.scale };

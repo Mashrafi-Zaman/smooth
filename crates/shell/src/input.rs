@@ -1490,8 +1490,8 @@ impl App {
                         self.dirty |= topic::VIEW;
                     }
                     // FORK: Escape inside an open Win11 Start subfolder returns to the All apps list first.
-                    _ if self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => {
-                        self.st.start_folder = None;
+                    _ if self.panel() == Some(&What::Start) && self.st.win11_folder.is_some() => {
+                        self.st.win11_folder = None;
                         self.dirty |= topic::VIEW | topic::SEARCH;
                     }
                     _ => self.close(true),

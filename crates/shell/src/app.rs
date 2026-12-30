@@ -516,7 +516,7 @@ impl App {
         st.battery = power::battery();
         // FORK: Initialize live Energy saver, Night light, and elevation state.
         st.energy_saver = power::energy_saver();
-        st.night = power::night_light();
+        st.night = os::night::get();
         st.is_admin = crate::install::is_admin();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -3043,7 +3043,9 @@ impl App {
                 let _ = self.to.power.send(power::Pick::Refresh);
                 // FORK: Refresh Energy saver and Night light states when opening Quick settings.
                 self.st.energy_saver = power::energy_saver();
-                self.st.night = power::night_light();
+                if !self.waiting(Tick::Night) {
+                    self.st.night = os::night::get();
+                }
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
