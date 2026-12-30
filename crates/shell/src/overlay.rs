@@ -390,9 +390,7 @@ impl Overlay {
     }
     /// How strong the shadows are, and how round.
     fn shadow(st: &State) -> (f32, f32) {
-        // FORK: Allow disabling drop shadows under Appearance via look.shadow.
-        let on = if st.cfg.look.shadow && st.pal.edge.is_none() { st.cfg.look.shadows / 100.0 } else { 0.0 };
-        (on * if st.pal.dark { 1.0 } else { 0.55 }, st.cfg.look.corners / 100.0)
+        (if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 1.0 } else { 0.55 }, st.cfg.look.corners / 100.0)
     }
     fn glow(st: &State) -> Color {
         st.pal.accent.alpha(0.55)
@@ -1253,9 +1251,8 @@ impl Overlay {
     /// Where an island goes to be over the edge of the screen, `pull` pixels to the side. A pill that lies on an upright bar
     /// is deeper than all others.
     fn away(&self, st: &State, r: Rect, pull: f32, scale: f32) -> Away {
-        // FORK: Include positive vertical panel_offset and use bar_scale so auto-hide always clears the screen edge.
-        let off = if self.edge.upright() { 0.0 } else { st.cfg.look.panel_offset.max(0) as f32 };
-        let far = if self.edge.upright() { r.w.max(views::bar::PILL_H) + 22.0 } else { 68.0 + off } + st.cfg.bar.distance;
+        // FORK: Use bar_scale.max(scale) so auto-hide clears the screen edge even when bar.size is enlarged.
+        let far = if self.edge.upright() { r.w.max(views::bar::PILL_H) + 22.0 } else { 68.0 } + st.cfg.bar.distance;
         let ((x, y), (dx, dy)) = (self.edge.inward(-far * self.bar_scale.max(self.scale)), self.edge.turn((pull, 0.0)));
         Away { x: x + dx, y: y + dy, scale }
     }

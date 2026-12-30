@@ -126,10 +126,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             _ if p.kind == Island::Pill && !edge.upright() => bar::pill_height(st, ctx.monitor),
             _ => rest,
         };
-        // FORK: Apply user vertical offset (+ moves higher, - moves lower) on horizontal edges.
-        let bar_off = if edge.upright() { 0.0 } else { st.cfg.look.panel_offset as f32 * if edge == Edge::Bottom { 1.0 } else { -1.0 } };
         // Panels grow away from the edge.
-        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + bar_off + (bar::PILL_H - rest) / 2.0, deep }))
+        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (bar::PILL_H - rest) / 2.0, deep }))
     };
     let mut out: Vec<_> = placed.into_iter().map(place).collect();
     if edge.upright() && !st.pill_away(ctx.monitor) {
@@ -238,17 +236,14 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let len = len.min((width - 2.0 * MARGIN).max(1.0));
     let deep = deep.min((height - inset - MARGIN).max(1.0));
     let at = (edge.turn(from.center_point()).0 - len / 2.0).clamp(MARGIN, (width - len - MARGIN).max(MARGIN));
-    // FORK: Keep popovers aligned with the user's vertical panel offset on horizontal edges.
-    let off = if edge.upright() { 0.0 } else { st.cfg.look.panel_offset as f32 * if edge == Edge::Bottom { 1.0 } else { -1.0 } };
-    edge.place((ctx.w, ctx.h), Seat { at, len, off: (inset + off).clamp(MARGIN, (height - deep - MARGIN).max(MARGIN)), deep })
+    edge.place((ctx.w, ctx.h), Seat { at, len, off: inset, deep })
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
     let (from, (len, deep)) = (edge.seat(screen, from), edge.turn(s));
-    let bar_off = if edge.upright() { 0.0 } else { st.cfg.look.panel_offset as f32 * if edge == Edge::Bottom { 1.0 } else { -1.0 } };
-    let off = from.far().max(st.cfg.bar.distance + bar::PILL_H - 3.0 + bar_off) + gap;
+    let off = from.far().max(st.cfg.bar.distance + bar::PILL_H - 3.0) + gap;
     within(ctx, edge.place(screen, Seat { at: from.middle() - len / 2.0, len, off, deep }))
 }
 /// A menu at a point: beside the pointer, where one reads on, or next to the bar, never off the screen.
@@ -843,29 +838,5 @@ mod tests {
         let upstream = islands(&st, &sh, &mut ctx, None);
         let pill = upstream.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
         assert_eq!(pill.h, bar::PILL_H);
-    }
-
-    // FORK: Verify vertical offset moves islands and popovers higher (+) and lower (-).
-    #[test]
-    fn panel_offset_shifts_islands_and_popovers_vertically() {
-        let sh = shared();
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
-        let mut st = State::new(Default::default(), look);
-        let mut ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
-        let base = islands(&st, &sh, &mut ctx, None);
-        let base_y = base.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.y;
-        let base_pop = popover(&st, ctx, base[0].1, (300.0, 200.0)).y;
-
-        st.cfg.look.panel_offset = 12;
-        let up = islands(&st, &sh, &mut ctx, None);
-        let up_y = up.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.y;
-        assert_eq!(up_y, base_y - 12.0);
-        assert_eq!(popover(&st, ctx, up[0].1, (300.0, 200.0)).y, base_pop - 12.0);
-
-        st.cfg.look.panel_offset = -6;
-        let down = islands(&st, &sh, &mut ctx, None);
-        let down_y = down.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.y;
-        assert_eq!(down_y, base_y + 6.0);
-        assert_eq!(popover(&st, ctx, down[0].1, (300.0, 200.0)).y, base_pop + 6.0);
     }
 }

@@ -964,8 +964,7 @@ fn status_island(f: &mut Flow, st: &State, day: Date) {
             }
         });
     }
-    // FORK: Allow hiding the date in Settings -> Bar.
-    let date = if st.cfg.bar.show_date { st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date }) } else { String::new() };
+    let date = st.bar_date(if f.down && st.cfg.status.date != DateShows::Off { DateShows::Day } else { st.cfg.status.date });
     // With everything hidden there would be no island left to click on.
     let clock = st.cfg.status.shows(Symbol::Clock) || date.is_empty() && f.x == 6.0;
     if !clock && date.is_empty() {

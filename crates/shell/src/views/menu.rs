@@ -370,13 +370,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        // FORK: Dropdown menu for switching Win11 Start menu All view between Grid and List.
+        // FORK: Dropdown menu for switching Win11 Start menu All view between Grid and List (shared search.apps_as).
         Menu::StartView => {
-            use smooth_core::config::StartAllView;
-            let cur = st.cfg.search.start_all_view;
+            use smooth_core::config::AppsAs;
+            let cur = st.cfg.search.apps_as;
             vec![
-                i(if cur == StartAllView::Grid { g::CHECK } else { NONE }, tr("Grid"), Act::Set(std::rc::Rc::new(|c| c.search.start_all_view = StartAllView::Grid))),
-                i(if cur == StartAllView::List { g::CHECK } else { NONE }, tr("List"), Act::Set(std::rc::Rc::new(|c| c.search.start_all_view = StartAllView::List))),
+                i(if cur == AppsAs::Grid { g::CHECK } else { NONE }, tr("Grid"), Act::Set(std::rc::Rc::new(|c| c.search.apps_as = AppsAs::Grid))),
+                i(if cur == AppsAs::List { g::CHECK } else { NONE }, tr("List"), Act::Set(std::rc::Rc::new(|c| c.search.apps_as = AppsAs::List))),
             ]
         }
         Menu::Stash(id) => {

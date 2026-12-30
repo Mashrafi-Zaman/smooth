@@ -4,7 +4,7 @@ use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::applist::{self, Row};
 use smooth_core::color::{rgb, Color};
-use smooth_core::config::{AppsAs, StartAllView, StartAt, StartMenuStyle, StartSize};
+use smooth_core::config::{AppsAs, StartAt, StartMenuStyle, StartSize};
 use smooth_core::i18n::tr;
 use smooth_core::start::Tile;
 use smooth_core::{rect, Rect};
@@ -556,11 +556,11 @@ fn win11_pinned(st: &State) -> Vec<String> {
     out
 }
 
-fn win11_groups(apps: &[&smooth_platform::apps::App]) -> Vec<(char, Vec<Win11Entry>)> {
+fn win11_groups(apps: &[&smooth_platform::apps::App], folders: bool) -> Vec<(char, Vec<Win11Entry>)> {
     let mut map: std::collections::BTreeMap<char, Vec<Win11Entry>> = std::collections::BTreeMap::new();
     let mut folders_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in apps {
-        if a.folder.is_empty() {
+        if !folders || a.folder.is_empty() {
             let k = smooth_core::search::group_key(&a.name);
             map.entry(k).or_default().push(Win11Entry::App(a.id.clone(), a.name.clone()));
         } else if folders_seen.insert(a.folder.to_lowercase()) {
@@ -582,13 +582,13 @@ fn win11_folder_apps(apps: &[&smooth_platform::apps::App], folder: &str) -> Vec<
     v
 }
 
-fn win11_section_height(count: usize, view: StartAllView) -> f32 {
+fn win11_section_height(count: usize, view: AppsAs) -> f32 {
     if count == 0 {
         return WIN11_ROW_H;
     }
     match view {
-        StartAllView::Grid => count.div_ceil(WIN11_COLS) as f32 * WIN11_TILE_H,
-        StartAllView::List => count as f32 * WIN11_ROW_H,
+        AppsAs::Grid => count.div_ceil(WIN11_COLS) as f32 * WIN11_TILE_H,
+        AppsAs::List => count as f32 * WIN11_ROW_H,
     }
 }
 
@@ -599,13 +599,14 @@ fn win11_body_height(st: &State) -> f32 {
     if apps.is_empty() {
         return h;
     }
-    let view = st.cfg.search.start_all_view;
+    let view = st.cfg.search.apps_as;
+    let folders = st.cfg.search.folders;
     h += WIN11_ALL_HEAD_H;
-    if let Some(folder) = &st.win11_folder {
+    if let Some(folder) = st.win11_folder.as_deref().filter(|_| folders) {
         let items = win11_folder_apps(&apps, folder);
         h += WIN11_GROUP_HEAD_H + 8.0 + win11_section_height(items.len(), view);
     } else {
-        let groups = win11_groups(&apps);
+        let groups = win11_groups(&apps, folders);
         for (i, (_, entries)) in groups.iter().enumerate() {
             if i > 0 {
                 h += WIN11_GROUP_GAP;
@@ -687,10 +688,11 @@ fn win11_body(ui: &mut Ui) {
     }
     a.cut_top(14.0);
     let mut head = a.cut_top(WIN11_ALL_HEAD_H);
-    let view = st.cfg.search.start_all_view;
+    let view = st.cfg.search.apps_as;
+    let folders = st.cfg.search.folders;
     let view_label = match view {
-        StartAllView::Grid => tr("View: Grid"),
-        StartAllView::List => tr("View: List"),
+        AppsAs::Grid => tr("View: Grid"),
+        AppsAs::List => tr("View: List"),
     };
     let vw = ui.p.measure(view_label, 12.5, 400) + 34.0;
     let vr = head.cut_right(vw).center(vw, 30.0);
@@ -700,7 +702,7 @@ fn win11_body(ui: &mut Ui) {
     ui.text(view_label, vq, 12.5, 400, c.text);
     ui.text(tr("All"), head.inset(12.0, 0.0), 14.0, 600, c.text);
 
-    if let Some(folder) = &st.win11_folder {
+    if let Some(folder) = st.win11_folder.as_deref().filter(|_| folders) {
         let mut back = a.cut_top(WIN11_GROUP_HEAD_H);
         ui.icon_button(back.cut_left(30.0).center(28.0, 28.0), g::BACK, tr("Back"), Act::StartFolder(None));
         back.cut_left(4.0);
@@ -711,7 +713,7 @@ fn win11_body(ui: &mut Ui) {
         let items = win11_folder_apps(&apps, folder);
         if items.is_empty() {
             ui.text(tr("Empty folder"), a.cut_top(WIN11_ROW_H).inset(12.0, 0.0), 13.0, 400, c.faint);
-        } else if view == StartAllView::Grid {
+        } else if view == AppsAs::Grid {
             for row in items.chunks(WIN11_COLS) {
                 for ((id, _), r) in row.iter().zip(a.cut_top(WIN11_TILE_H).columns(WIN11_COLS, 0.0)) {
                     win11_tile_wrapped(ui, r, id);
@@ -725,13 +727,13 @@ fn win11_body(ui: &mut Ui) {
         return;
     }
 
-    for (i, (letter, entries)) in win11_groups(&apps).into_iter().enumerate() {
+    for (i, (letter, entries)) in win11_groups(&apps, folders).into_iter().enumerate() {
         if i > 0 {
             a.cut_top(WIN11_GROUP_GAP);
         }
         ui.text(&letter.to_string(), a.cut_top(WIN11_GROUP_HEAD_H).inset(12.0, 0.0), 14.0, 600, c.text);
         match view {
-            StartAllView::Grid => {
+            AppsAs::Grid => {
                 for row in entries.chunks(WIN11_COLS) {
                     for (entry, r) in row.iter().zip(a.cut_top(WIN11_TILE_H).columns(WIN11_COLS, 0.0)) {
                         match entry {
@@ -741,7 +743,7 @@ fn win11_body(ui: &mut Ui) {
                     }
                 }
             }
-            StartAllView::List => {
+            AppsAs::List => {
                 for entry in &entries {
                     let r = a.cut_top(WIN11_ROW_H);
                     match entry {
@@ -830,11 +832,14 @@ mod tests {
             app("acc", "Magnifier", "Accessibility"),
         ];
         let refs: Vec<_> = apps.iter().collect();
-        let groups = win11_groups(&refs);
+        let groups = win11_groups(&refs, true);
         assert_eq!(groups.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec!['#', 'A', 'C']);
         assert_eq!(groups[0].1, vec![Win11Entry::Folder("7-Zip".into())]);
         assert_eq!(groups[1].1, vec![Win11Entry::Folder("Accessibility".into()), Win11Entry::App("ag".into(), "Antigravity".into())]);
         assert_eq!(groups[2].1, vec![Win11Entry::App("calc".into(), "Calculator".into()), Win11Entry::Folder("Chrome Apps".into())]);
         assert_eq!(win11_folder_apps(&refs, "Chrome Apps").len(), 2);
+        let flat = win11_groups(&refs, false);
+        assert_eq!(flat.iter().map(|(_, v)| v.len()).sum::<usize>(), apps.len());
+        assert!(flat.iter().flat_map(|(_, v)| v).all(|e| matches!(e, Win11Entry::App(..))));
     }
 }
