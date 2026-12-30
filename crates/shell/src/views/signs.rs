@@ -49,15 +49,27 @@ pub fn wifi(p: &Painter, r: Rect, bars: Option<u32>, col: Color) {
 }
 
 /// `volume` in 0..=1; none when muted.
+fn sound_spec(volume: Option<f32>) -> (&'static str, f32, f32) {
+    match volume {
+        None => (SOUND_OFF, 78.0, 881.0 - 41.0),
+        Some(v) if v < 0.005 => (SOUND_NONE, 246.0, 674.0 - 246.0),
+        Some(v) if v < 0.5 => (SOUND_LOW, 159.0, 781.0 - 159.0),
+        Some(_) => (SOUND_HIGH, 79.0, 881.0 - 79.0),
+    }
+}
 pub fn sound(p: &Painter, r: Rect, volume: Option<f32>, col: Color) {
     // Where the speaker itself begins in each drawing, so that it stays in place.
-    let (path, x) = match volume {
-        None => (SOUND_OFF, 78.0),
-        Some(v) if v < 0.005 => (SOUND_NONE, 246.0),
-        Some(v) if v < 0.5 => (SOUND_LOW, 159.0),
-        Some(_) => (SOUND_HIGH, 79.0),
-    };
+    let (path, x, _) = sound_spec(volume);
     p.outline(path, (r.x - x * SOUND_K, middle(p, r) - 480.0 * SOUND_K), (SOUND_K, SOUND_K), col);
+}
+// FORK: Visual width and tight-aligned draw for the standalone volume pill so left/right gaps stay symmetric.
+pub fn sound_visual_width(volume: Option<f32>) -> f32 {
+    sound_spec(volume).2 * SOUND_K
+}
+pub fn sound_tight(p: &Painter, r: Rect, volume: Option<f32>, col: Color) {
+    let (path, x, _) = sound_spec(volume);
+    let left = if volume.is_none() { 41.0 } else { x };
+    p.outline(path, (r.x - left * SOUND_K, middle(p, r) - 480.0 * SOUND_K), (SOUND_K, SOUND_K), col);
 }
 
 #[derive(Clone, Copy, PartialEq)]

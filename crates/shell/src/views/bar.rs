@@ -89,8 +89,8 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
             return self.add((size * 1.2).ceil(), |ui, r| ui.center(s, r, (size * fit.min(1.0) * 4.0).floor().max(32.0) / 4.0, weight, col));
         }
         let w = self.wide(s, size, weight).max(self.wide(like, size, weight)).ceil() + 1.0;
-        // FORK: A line of text has more room above the figures than below; lift it so that they share the midline of the icons.
-        self.add(w, |ui, r| ui.text(s, rect(r.x, r.y - size * 0.055, r.w, r.h), size, weight, col));
+        // FORK: Centre text inside its reserved box and lift slightly so figures share the midline of the icons.
+        self.add(w, |ui, r| ui.center(s, rect(r.x, r.y - size * 0.055, r.w, r.h), size, weight, col));
     }
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.sh.measure(s, size, weight, None).0
@@ -1001,7 +1001,7 @@ fn status_island(f: &mut Flow, st: &State, day: Date) {
         }
         f.sized(&time, &like, 13.0, 600, c.text);
     });
-    f.gap(4.0);
+    f.gap(6.0);
 }
 
 /// What was done on GitHub today, and how much on each of the last seven days.
@@ -1808,17 +1808,21 @@ pub fn volume_pill_active(st: &State) -> bool {
 fn volume_pill_flow(f: &mut Flow, st: &State) {
     let c = f.c;
     let v = if st.sound.muted { 0.0 } else { st.sound.volume };
-    f.gap(14.0);
-    sound_sign(f, st);
-    f.gap(10.0);
+    let vol = (!st.sound.muted).then_some(st.sound.volume);
+    // FORK: Use exact visual widths and equal outer/inner gaps so the volume pill is symmetric at every level.
+    f.gap(16.0);
+    f.add(signs::sound_visual_width(vol), |ui, r| signs::sound_tight(ui.p, r, vol, if st.sound.muted { c.dim } else { c.text }));
+    f.gap(12.0);
     f.add(120.0, |ui, r| {
         let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
         ui.p.fill(b, 3.0, c.track);
         ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
     });
-    f.gap(10.0);
-    f.sized(&percent(v), "100%", 13.0, 600, c.text);
-    f.gap(14.0);
+    f.gap(12.0);
+    let label = percent(v);
+    let w = f.wide(&label, 13.0, 600).ceil();
+    f.add(w, |ui, r| ui.center(&label, rect(r.x, r.y - 13.0 * 0.055, r.w, r.h), 13.0, 600, c.text));
+    f.gap(16.0);
 }
 
 pub fn volume_pill_size(st: &State, sh: &Shared) -> (f32, f32) {
