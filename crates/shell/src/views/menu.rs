@@ -28,8 +28,8 @@ const NOTE: char = '\u{1}';
 const NOTE_H: f32 = 22.0;
 /// Leaves the place of the icon empty.
 const NONE: char = '\0';
-// FORK: Marks a text-only row (used by the Win+X Start button menu).
-const PLAIN: char = '\u{0001}';
+// FORK: Marks a text-only row (used by the Win+X Start button menu). Must not collide with NOTE ('\u{1}').
+const PLAIN: char = '\u{2}';
 
 /// Names what the uninstaller belongs to, which may be more than the app that was clicked.
 pub fn question(st: &State, id: &str) -> String {
@@ -474,9 +474,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let cols = columns(m);
     let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_)) { 400.0 } else { 320.0 });
     let first = &v[..v.len().div_ceil(cols)];
-    let row_h = if plain { 30.0 } else { row_height(ctx, first) };
+    let row_h = if plain { row_height(ctx, first).min(30.0) } else { row_height(ctx, first) };
     let h = if scrolls(m) { height(&v, ROW).min(SEEN) } else { height(first, row_h) };
-    let pad = if plain { 34.0 } else { 54.0 };
+    let pad = if plain { 48.0 } else { 54.0 };
     ((w.ceil() + pad) * cols as f32 + 14.0, h + 14.0)
 }
 
@@ -491,7 +491,7 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         return;
     }
     let (n, w) = (items.len().div_ceil(columns(m)), a.w / columns(m) as f32);
-    let row = row_height(ui.ctx, &items[..n]);
+    let row = if matches!(m, Menu::Start) { row_height(ui.ctx, &items[..n]).min(30.0) } else { row_height(ui.ctx, &items[..n]) };
     while !items.is_empty() {
         let rest = items.split_off(n.min(items.len()));
         rows(ui, a.cut_left(w), std::mem::replace(&mut items, rest), row);
@@ -551,5 +551,30 @@ mod tests {
         assert_eq!(list(""), (vec!["Like Windows".into()], vec!["Arial".into(), "Consolas".into(), "Georgia".into()]));
         assert_eq!(list("georgia"), (vec!["georgia".into()], vec!["georgia".into(), "Arial".into(), "Consolas".into()]));
         assert_eq!(list("Gone").1.len(), 4, "one that is not there any more can be seen and left");
+    }
+    // FORK: Ensure Menu::Start (Win+X) rows are clickable, fit with the submenu chevron, and match size().
+    #[test]
+    fn start_menu_rows_are_clickable_and_fit_with_chevron() {
+        assert_ne!(PLAIN, NOTE);
+        assert_ne!(PLAIN, QUESTION);
+        assert_ne!(PLAIN, NONE);
+        let st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let all = items(&st, ctx, &Menu::Start);
+        let clickable_count = all.iter().flatten().count();
+        assert_eq!(clickable_count, 18);
+        let (w, h) = size(&st, &sh, ctx, &Menu::Start);
+        let longest = all.iter().flatten().map(|i| sh.measure(&i.label, 13.0, 400, None).0).fold(0.0f32, f32::max);
+        assert!(w >= longest + 14.0 + 22.0 + 14.0, "width {w} must fit longest label {longest} + insets + chevron");
+        let easel = crate::ui::tests::Easel::new();
+        let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, &Menu::Start));
+        assert_eq!(out.spots.len(), clickable_count, "every Menu::Start row must emit a clickable spot");
+        for s in &out.spots {
+            assert!(!matches!(s.act, Act::None), "spot {} must have an action", s.label);
+            assert!(s.r.x >= 0.0 && s.r.right() <= w + 0.5 && s.r.y >= 0.0 && s.r.bottom() <= h + 0.5, "spot {} ({:?}) must lie inside ({w}, {h})", s.label, s.r);
+        }
+        let power = out.spots.iter().find(|s| s.label == tr("Shut down or sign out")).expect("power submenu row");
+        assert!(matches!(power.act, Act::Open(What::Menu(Menu::Power))));
     }
 }

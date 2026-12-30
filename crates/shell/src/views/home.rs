@@ -62,8 +62,8 @@ impl Parts {
             y += 52.0 + 10.0;
         }
         if let Some(list) = self.list {
-            // A single list needs no switch above it.
-            y += if tabs(st).len() > 1 { 36.0 + 10.0 } else { 0.0 } + list + 10.0;
+            // FORK: The header/tab bar (36px + 10px gap) is always drawn, including when Notifications is the sole bar.
+            y += 36.0 + 10.0 + list + 10.0;
         }
         if st.cfg.home.calendar {
             y += 34.0 + 22.0 + weeks as f32 * 40.0 + 8.0 + self.events as f32 * EVENT + 8.0 + 40.0 + PAD - 4.0;
@@ -860,5 +860,24 @@ mod tests {
                 assert!(field.h >= 36.0 && field.bottom() <= tall && field.bottom() - 8.0 <= room, "{field:?} in {tall} of {room} on {h}, month: {month}");
             }
         }
+    }
+
+    // FORK: Ensure sole Notifications header bar is accounted for in size() so the agenda add field never overlaps.
+    #[test]
+    fn sole_notifications_bar_fits_agenda_add_field() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.home.stash = false;
+        st.cfg.home.todo = false;
+        st.cfg.home.notifications = true;
+        st.cfg.home.calendar = true;
+        st.notes = notes(1);
+        let ctx = screen(1080.0);
+        let (w, tall) = size(&st, ctx);
+        let out = easel.draw(&st, ctx, (w, tall), draw);
+        let field = out.spots.iter().find(|s| matches!(s.act, Act::Field(Field::Agenda))).unwrap().r;
+        assert!(field.bottom() <= tall, "{field:?} must fit inside {tall}");
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::NotesClear)), "Clear all must appear in sole Notifications bar");
     }
 }
