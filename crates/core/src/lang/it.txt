@@ -1011,3 +1011,5 @@ Switch between windows and desktops, beside Start = Passa tra finestre e desktop
 @add_ordinals = @add_ordinals
 @add_articles = @add_articles
 Larger = Larger
+Show events and add field = Show events and add field
+When off, shows three more rows of dates = When off, shows three more rows of dates

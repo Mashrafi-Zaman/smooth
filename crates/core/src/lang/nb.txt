@@ -1006,3 +1006,5 @@ Switch between windows and desktops, beside Start = Switch between windows and d
 Network Connections = Network Connections
 Power Options = Power Options
 Larger = Larger
+Show events and add field = Show events and add field
+When off, shows three more rows of dates = When off, shows three more rows of dates
