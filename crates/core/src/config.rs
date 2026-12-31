@@ -980,6 +980,8 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    // FORK: Show the day's agenda ("Nothing planned") and "Add to today" input under the calendar; off shows 3 extra weeks.
+    pub agenda: bool,
     pub focus_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.
     pub break_minutes: i64,
@@ -1276,6 +1278,7 @@ impl Default for Home {
             todo: true,
             notifications: true,
             calendar: true,
+            agenda: true,
             focus_minutes: 25,
             break_minutes: 0,
             timers: [5, 15],

@@ -1005,3 +1005,5 @@ Switch between windows and desktops, beside Start = 시작 옆에서 창과 데�
 @first_day = @first_day
 @add_articles = @add_articles
 Larger = Larger
+Show events and add field = Show events and add field
+When off, shows three more rows of dates = When off, shows three more rows of dates
