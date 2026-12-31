@@ -1022,9 +1022,9 @@ fn home(l: &mut List) {
     l.pick(tr("Focus"), tr("Minutes"), picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
     l.pick(tr("Break after focus"), tr("Starts by itself"), picks!(cfg.home.break_minutes, home.break_minutes; tr("Off") => 0, "5" => 5, "10" => 10, "15" => 15));
     l.section(tr("Calendar"));
-    // FORK: Allow hiding the day's agenda and "Add to today" input, replacing them with 3 more rows of dates.
+    // FORK: Allow hiding the day's agenda and "Add to today" input, replacing them with 2 more rows of dates (3 total).
     if cfg.home.calendar {
-        l.toggle(tr("Show events and add field"), tr("When off, shows three more rows of dates"), cfg.home.agenda, |c| c.home.agenda ^= true);
+        l.toggle(tr("Show events and add field"), tr("When off, shows three rows of dates"), cfg.home.agenda, |c| c.home.agenda ^= true);
     }
     l.pick(tr("Remind before events"), tr("Minutes"), picks!(cfg.home.remind_minutes, home.remind_minutes; tr("Off") => 0, "5" => 5, "10" => 10, "15" => 15, "30" => 30, "60" => 60));
 }

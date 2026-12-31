@@ -980,7 +980,7 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
-    // FORK: Show the day's agenda ("Nothing planned") and "Add to today" input under the calendar; off shows 3 extra weeks.
+    // FORK: Show the day's agenda ("Nothing planned") and "Add to today" input under the calendar; off shows 2 extra weeks (3 rows total).
     pub agenda: bool,
     pub focus_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.
