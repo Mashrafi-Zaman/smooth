@@ -470,6 +470,7 @@ mod tests {
     fn start_and_search_share_an_anchor() {
         let (ctx, mut st) = screen(1920.0, 1080.0);
         st.cfg.bar.magnify = false;
+        st.cfg.bar.distance = MARGIN;
         let button = rect(902.0, 1033.0, 36.0, 32.0);
         for size in [(640.0, 615.0), (800.0, 478.0)] {
             let r = popover(&st, ctx, button, size);
@@ -484,6 +485,7 @@ mod tests {
         let (mut ctx, mut st) = screen(1536.4, 864.0);
         // FORK: Test upstream Show Desktop corner layout with center pill enabled.
         st.cfg.bar.show_center_pill = true;
+        st.cfg.bar.distance = MARGIN;
         let before = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.put(Island::ShowDesktop, Some(Zone::Right));
         let mut after = islands(&st, &sh, &mut ctx, None);
@@ -503,6 +505,8 @@ mod tests {
     }
     /// Start and the apps on the left, what tells something on the right, the pill in between.
     fn spread(st: &mut State) {
+        st.cfg.bar.distance = MARGIN;
+        st.cfg.bar.show_center_pill = true;
         st.cfg.bar.order = vec![Island::Pill];
         st.cfg.bar.left = vec![Island::Apps];
         st.cfg.bar.right = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Status, Island::ShowDesktop];
@@ -642,7 +646,9 @@ mod tests {
     #[test]
     fn panels_follow_their_island() {
         let sh = shared();
-        let (mut ctx, st) = screen(1920.0, 1080.0);
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Disk, Island::Memory, Island::Cpu, Island::Status, Island::Pill, Island::Apps, Island::Ai];
+        st.cfg.bar.show_center_pill = true;
         let open = islands(&st, &sh, &mut ctx, Some((Island::Pill, (640.0, 615.0))));
         let rest = islands(&st, &sh, &mut ctx, None);
         let at = |places: &[(Island, Rect)], i| places.iter().find(|p| p.0 == i).unwrap().1;
@@ -807,6 +813,8 @@ mod tests {
     fn buttons_beside_start_take_a_place_each() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.search_icon = false;
+        st.cfg.bar.task_view_icon = false;
         let wide = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).into_iter().find(|(i, _)| *i == Island::Apps).unwrap().1.w;
         let without = wide(&st, &mut ctx);
         st.cfg.bar.search_icon = true;

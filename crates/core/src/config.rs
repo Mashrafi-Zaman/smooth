@@ -790,7 +790,8 @@ impl Bar {
             *keys = keys.iter().map(|k| lasting(k)).filter(|k| seen.insert(k.clone())).collect();
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
-        self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
+        // FORK: Fall back to new 0.0 default distance when non-finite.
+        self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 0.0 };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
@@ -1133,7 +1134,8 @@ impl Default for General {
             clips_key: true,
             search_key: true,
             clock: Clock::Auto,
-            week: Week::Auto,
+            // FORK: Match user's installed defaults.
+            week: Week::Monday,
             calendar: Calendar::Gregorian,
             second_calendar: Calendar::Off,
             welcomed: false,
@@ -1148,7 +1150,8 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
-            glass: Glass::Live,
+            // FORK: Match user's installed defaults.
+            glass: Glass::Solid,
             tint: 0.62,
             shadows: 100.0,
             corners: 100.0,
@@ -1156,11 +1159,11 @@ impl Default for Look {
             accent: String::new(),
             font: String::new(),
             animations: Animations::Windows,
-            style: MotionStyle::Springy,
+            style: MotionStyle::Calm,
             speed: MotionSpeed::Normal,
             saving: Saving::Windows,
             marquee: true,
-            album_colour: true,
+            album_colour: false,
         }
     }
 }
@@ -1169,7 +1172,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            // FORK: Match user's installed defaults.
+            order: vec![Status, Apps, Pill, Tray],
             left: vec![],
             right: vec![],
             locked: false,
@@ -1177,12 +1181,12 @@ impl Default for Bar {
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
-            hide: Hide::Never,
-            edge_glow: true,
+            hide: Hide::Covered,
+            edge_glow: false,
             line: false,
             on_alert: false,
             reserve_space: true,
-            distance: 8.0,
+            distance: 0.0,
             backing: Backing::Off,
             icon_size: 26.0,
             magnify: true,
@@ -1210,12 +1214,12 @@ impl Default for Bar {
             scrolling: Scrolling::Volume,
             gpu: GpuShows::Load,
             card: String::new(),
-            // FORK: Default to two-island layout without center pill in this fork.
+            // FORK: Default to two-island layout without center pill in this fork, matching user's installed defaults.
             show_center_pill: false,
             search_icon: false,
-            task_view_icon: false,
-            battery_inside: false,
-            size: Size::Normal,
+            task_view_icon: true,
+            battery_inside: true,
+            size: Size::Large,
             pins: None,
             hidden_apps: vec![],
             always_show: vec![],
@@ -1235,7 +1239,8 @@ impl Default for QuickCfg {
     fn default() -> Self {
         use Tile::*;
         Self {
-            tiles: vec![Network, Bluetooth, Sound, Power, Quiet, Focus, Theme, Screenshot, ColourPicker, NightLight, Cast, Accessibility],
+            // FORK: Match user's installed defaults.
+            tiles: vec![Screenshot, NightLight, Quiet, Accessibility, Network, Bluetooth, Sound, Power],
             percent: false,
             all_screens: false,
             chime: false,
@@ -1252,7 +1257,8 @@ impl Default for Status {
     fn default() -> Self {
         Self {
             seconds: false,
-            date: DateShows::Day,
+            // FORK: Match user's installed defaults.
+            date: DateShows::Off,
             two_lines: false,
             calendar: false,
             hidden: vec![],
@@ -1273,13 +1279,14 @@ impl Default for Home {
         Self {
             media: true,
             new_songs: false,
-            timer: true,
-            stash: true,
-            todo: true,
+            // FORK: Match user's installed defaults.
+            timer: false,
+            stash: false,
+            todo: false,
             notifications: true,
             calendar: true,
-            agenda: true,
-            focus_minutes: 25,
+            agenda: false,
+            focus_minutes: 15,
             break_minutes: 0,
             timers: [5, 15],
             remind_minutes: 0,
@@ -1298,7 +1305,8 @@ impl Default for SearchCfg {
             engine: Engine::Google,
             own: String::new(),
             files: true,
-            everything: false,
+            // FORK: Match user's installed defaults.
+            everything: true,
             windows_start: false,
             start_at: StartAt::Pill,
             start_size: StartSize::Normal,
@@ -1556,12 +1564,13 @@ mod tests {
         let new = c.reset(&["bar.hide", "look.tint"]);
         assert_eq!(new, Config { look: Look { tint: Look::default().tint, ..c.look.clone() }, bar: Bar { hide: Bar::default().hide, ..c.bar.clone() }, ..c.clone() });
         assert_eq!(c.reset(&["bar.pins", "bar.none", "none.at_all"]).bar.pins, None);
+        c.bar.order.retain(|i| *i != Island::Tray);
         assert_eq!((c.bar.zone(Island::Tray), c.reset(&["bar.order"]).bar.zone(Island::Tray)), (None, Some(Zone::Middle)));
     }
     #[test]
     fn timers_of_ones_own_stay_sensible() {
         let c = Config::parse("[home]\nbreak_minutes = 999\ntimers = [0, 45]\n");
-        assert_eq!((c.home.break_minutes, c.home.timers, c.home.focus_minutes), (60, [1, 45], 25));
+        assert_eq!((c.home.break_minutes, c.home.timers, c.home.focus_minutes), (60, [1, 45], 15));
     }
     #[test]
     fn tiles_from_another_version_do_not_take_the_others_along() {
@@ -1661,7 +1670,7 @@ mod tests {
     #[test]
     fn a_week_begins_as_before() {
         let week = |t: &str| Config::parse(t).general.week;
-        assert_eq!([week(""), week("[general]\nweek_starts_monday = true"), week("[general]\nweek_starts_monday = false")], [Week::Auto, Week::Monday, Week::Sunday]);
+        assert_eq!([week(""), week("[general]\nweek_starts_monday = true"), week("[general]\nweek_starts_monday = false")], [Week::Monday, Week::Monday, Week::Sunday]);
         assert_eq!(week("[general]\nweek_starts_monday = true\nweek = \"saturday\""), Week::Saturday, "what was chosen since counts");
     }
     #[test]
@@ -1801,7 +1810,7 @@ mod tests {
     #[test]
     fn a_ready_made_layout_moves_what_is_there() {
         use Island::*;
-        let mut b = Bar::default();
+        let mut b = Bar { order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai], ..Default::default() };
         assert_eq!(b.layout(), Some(Layout::Middle));
         b.put(Github, Some(Zone::Middle));
         b.toggle_tray_pin("app:chat:1");
@@ -1816,7 +1825,7 @@ mod tests {
         b.put(Status, Some(Zone::Right));
         assert_eq!(b.layout(), None);
         b.reset_layout();
-        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Disk, Memory, Cpu, Tray, Status, Pill, Apps, Ai][..], &[][..]));
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Status, Apps, Pill, Tray][..], &[][..]));
     }
     #[test]
     fn a_bar_on_some_screens() {
@@ -1865,14 +1874,14 @@ mod tests {
     }
     #[test]
     fn the_distance_stays_sane() {
-        for (raw, is) in [("20", 20.0), ("-4.0", 0.0), ("90.0", 24.0), ("7.6", 8.0), ("nan", 8.0), ("'lots'", 8.0)] {
+        for (raw, is) in [("20", 20.0), ("-4.0", 0.0), ("90.0", 24.0), ("7.6", 8.0), ("nan", 0.0), ("'lots'", 0.0)] {
             assert_eq!(Config::parse(&format!("[bar]\ndistance = {raw}")).bar.distance, is, "distance = {raw}");
         }
     }
     #[test]
     fn the_tray_starts_next_to_the_clock() {
         use Island::*;
-        let mut b = Config::parse("[bar]\nright = ['cpu', 'status', 'show-desktop']").bar;
+        let mut b = Config::parse("[bar]\norder = ['pill', 'apps']\nright = ['cpu', 'status', 'show-desktop']").bar;
         b.toggle_tray_pin("app:chat:1");
         assert_eq!(b.right, [Cpu, Tray, Status, ShowDesktop]);
         b.put(Tray, Some(Zone::Left));
@@ -1963,10 +1972,26 @@ mod tests {
     #[test]
     fn fork_toggles_default_and_round_trip() {
         let def = Config::default();
+        assert_eq!(def.general.week, Week::Monday);
+        assert!(def.general.run_as_admin);
+        assert!(!def.general.welcomed && !def.general.admin_prompted);
+        assert_eq!(def.look.glass, Glass::Solid);
+        assert_eq!(def.look.style, MotionStyle::Calm);
+        assert!(!def.look.album_colour);
+        assert_eq!(def.bar.order, vec![Island::Status, Island::Apps, Island::Pill, Island::Tray]);
+        assert_eq!(def.bar.hide, Hide::Covered);
+        assert!(!def.bar.edge_glow);
+        assert_eq!(def.bar.distance, 0.0);
         assert!(!def.bar.show_center_pill);
-        assert!(!def.bar.battery_inside);
-        assert!(!def.bar.search_icon && !def.bar.task_view_icon);
-        assert_eq!(def.bar.size, Size::Normal);
+        assert!(def.bar.battery_inside);
+        assert!(!def.bar.search_icon && def.bar.task_view_icon);
+        assert_eq!(def.bar.size, Size::Large);
+        assert_eq!(def.bar.start_pins, None);
+        assert_eq!(def.quick.tiles, vec![Tile::Screenshot, Tile::NightLight, Tile::Quiet, Tile::Accessibility, Tile::Network, Tile::Bluetooth, Tile::Sound, Tile::Power]);
+        assert_eq!(def.status.date, DateShows::Off);
+        assert!(!def.home.timer && !def.home.stash && !def.home.todo && !def.home.agenda);
+        assert_eq!(def.home.focus_minutes, 15);
+        assert!(def.search.everything);
         assert_eq!(def.search.start_menu_style, StartMenuStyle::Win11);
         assert_eq!(def.search.apps_as, AppsAs::Grid);
         assert!(def.search.folders);

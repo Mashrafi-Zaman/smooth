@@ -753,6 +753,7 @@ mod tests {
     fn many_notifications_do_not_push_the_button_to_clear_them_out_of_sight() {
         let easel = Easel::new();
         let mut st = state();
+        (st.cfg.home.stash, st.cfg.home.todo) = (true, true);
         st.tab = Tab::Notes;
         let clear = |out: &Out| out.spots.iter().find(|s| matches!(s.act, Act::NotesClear)).map(|s| s.r);
         let ctx = screen(1080.0);
@@ -782,6 +783,7 @@ mod tests {
     fn a_typed_time_has_one_button_to_start_it() {
         let easel = Easel::new();
         let (ctx, mut st) = (screen(1080.0), state());
+        st.cfg.home.timer = true;
         st.drafts.insert(Field::Timer, smooth_core::edit::TextBox::new("1h 30"));
         let out = easel.draw(&st, ctx, size(&st, ctx), draw);
         let buttons: Vec<_> = out.spots.iter().filter(|s| s.label == tr("Set a timer") && s.role != Role::Field).map(|s| &s.act).collect();
@@ -790,6 +792,7 @@ mod tests {
     #[test]
     fn the_list_grows_with_what_waits_in_it() {
         let mut st = state();
+        (st.cfg.home.timer, st.cfg.home.stash, st.cfg.home.todo, st.cfg.home.agenda) = (true, true, true, true);
         let list = |st: &State, h: f32| parts(st, screen(h)).list.unwrap();
         let few = size(&st, screen(1080.0)).1;
         assert_eq!(list(&st, 1080.0), LIST);
@@ -806,6 +809,7 @@ mod tests {
     fn every_event_of_a_full_day_can_be_reached() {
         let easel = Easel::new();
         let mut st = state();
+        st.cfg.home.agenda = true;
         st.own = (8..15).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
         let ctx = screen(1080.0);
         let (list, total) = easel.draw(&st, ctx, size(&st, ctx), draw).day.unwrap();
@@ -817,6 +821,7 @@ mod tests {
     fn the_month_of_the_clock_keeps_its_height() {
         let easel = Easel::new();
         let mut st = state();
+        st.cfg.home.agenda = true;
         for h in [1080.0, 617.0, 540.0] {
             let ctx = screen(h);
             // Four, five and six weeks.
@@ -836,6 +841,7 @@ mod tests {
     fn a_new_event_can_be_typed_on_a_low_screen() {
         let easel = Easel::new();
         let mut st = state();
+        (st.cfg.home.timer, st.cfg.home.stash, st.cfg.home.todo, st.cfg.home.agenda) = (true, true, true, true);
         // Six weeks, and more on that day than is ever shown.
         st.day = smooth_core::date::Date::new(2026, 8, 14);
         st.own = (8..14).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
@@ -882,6 +888,7 @@ mod tests {
         st.cfg.home.todo = false;
         st.cfg.home.notifications = true;
         st.cfg.home.calendar = true;
+        st.cfg.home.agenda = true;
         st.notes = notes(1);
         let ctx = screen(1080.0);
         let (w, tall) = size(&st, ctx);
