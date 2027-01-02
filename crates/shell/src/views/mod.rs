@@ -192,8 +192,10 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        // FORK: Cross-fade when switching Start menu style, Grid/List view, or opening a subfolder.
-        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), format!("{:?}{:?}{:?}", st.cfg.search.start_menu_style, st.cfg.search.start_all_view, st.win11_folder)),
+        // FORK: Cross-fade when switching Start menu style, Grid/List view, folders toggle, or opening a subfolder.
+        What::Start => {
+            (format!("start{}", st.draft(Field::Search).trim().is_empty()), format!("{:?}{:?}{}{:?}", st.cfg.search.start_menu_style, st.cfg.search.apps_as, st.cfg.search.folders, st.win11_folder))
+        }
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
