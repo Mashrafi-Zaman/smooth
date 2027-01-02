@@ -1009,4 +1009,4 @@ Network Connections = Network Connections
 Power Options = Power Options
 Larger = Larger
 Show events and add field = Show events and add field
-When off, shows three rows of dates = When off, shows three rows of dates
+When off, gives that space to notifications = When off, gives that space to notifications
