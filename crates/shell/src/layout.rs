@@ -48,30 +48,35 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let from_pill = |i: Island| at(i).abs_diff(at(Island::Pill));
     let long = |ctx: Ctx, i: Island| match i {
         Island::Pill if edge.upright() => bar::pill_slot(st, sh),
-        _ => edge.turn(bar::size(st, sh, ctx, i)).0,
+        _ => edge.turn(bar::single_size(st, sh, ctx, i)).0,
     };
-    // FORK: When show_center_pill is false, omit Pill unless the standalone volume pill is active, and join Status into Apps.
+    // FORK: Omit Pill when show_center_pill is false unless the standalone volume pill is active.
+    // Island joining is now controlled explicitly via bar.joined instead of being tied to Pill visibility.
     let hide_pill = !bar.show_center_pill && !bar::volume_pill_active(st);
-    let joined = bar::joined(st) && !edge.upright();
-    let mut items: Vec<_> = order
-        .iter()
-        .filter(|i| (!hide_pill || **i != Island::Pill) && (!joined || **i != Island::Status))
-        .map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { long(*ctx, *i) } })
-        .collect();
+    let mut items: Vec<_> = order.iter().filter(|i| !hide_pill || **i != Island::Pill).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { long(*ctx, *i) } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // A panel that grows out of the pill brings it back while it is open.
     if (!hide_pill && st.pill_away(ctx.monitor) && grown.is_none_or(|g| g.0 != Island::Pill)) || tells_beside(st, ctx.monitor) {
         items.retain(|i| i.kind != Island::Pill);
     }
-    let joined_extra = if joined { bar::size(st, sh, *ctx, Island::Status).0 + 1.0 } else { 0.0 };
     // The apps take what the others leave.
     let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
     let owner = grown.map(|(i, _)| i);
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
+    let zone_groups = |items: &[Item<Island>]| -> [Vec<Vec<Island>>; 3] {
+        Bar::ZONES.map(|z| {
+            let kinds: Vec<Island> = items.iter().filter(|i| bar.zone(i.kind) == Some(z)).map(|i| i.kind).collect();
+            bar::split_groups(st, &kinds, edge.upright())
+        })
+    };
     loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (bar::apps_least(st) + always - bar::SLOT, width - margin * 2.0 - others - titles - joined_extra);
+        let groups = zone_groups(&items);
+        let group_gaps: f32 = groups.iter().flatten().map(|g| g.len().saturating_sub(1) as f32).sum();
+        let group_count: usize = groups.iter().map(|z| z.len()).sum();
+        let member_widths: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w).sum();
+        let others = member_widths + group_gaps + group_count.saturating_sub(1) as f32 * GAP;
+        let (least, room) = (bar::apps_least(st) + always - bar::SLOT, width - margin * 2.0 - others - titles);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
@@ -86,18 +91,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = long(*ctx, Island::Apps);
     }
-    // FORK: Without the center pill, keep Apps before Status (temporary volume pill sits between them).
-    if !bar.show_center_pill && !edge.upright() {
-        if let Some(pos) = items.iter().position(|i| i.kind == Island::Apps) {
-            let apps = items.remove(pos);
-            items.insert(0, apps);
-        }
-        if let Some(pos) = items.iter().position(|i| i.kind == Island::Status) {
-            let status = items.remove(pos);
-            items.push(status);
-        }
-    }
-    let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
+    let width_of = |i: Island| items.iter().find(|x| x.kind == i).map_or(0.0, |x| x.w);
+    let [left, middle, right] = zone_groups(&items).map(|zg| {
+        zg.into_iter()
+            .map(|g| {
+                let w = g.iter().map(|m| width_of(*m)).sum::<f32>() + g.len().saturating_sub(1) as f32;
+                Item { kind: g[0], w }
+            })
+            .collect::<Vec<_>>()
+    });
     let mut placed = rows([&left, &middle, &right], width, GAP, margin);
     if let Some((i, s)) = grown {
         // A panel stays over its island. At an end of the bar it opens towards the middle, and next to the pill away from that.
@@ -192,9 +194,9 @@ pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
 /// Islands that are switched on and find no room on a screen.
 pub fn no_room(st: &State, sh: &Shared, mut ctx: Ctx) -> Vec<Island> {
     let there = islands(st, sh, &mut ctx, None);
-    let empty_tray = st.cfg.bar.edge.turn(bar::size(st, sh, ctx, Island::Tray)).0 == 0.0;
-    let idle_pill = st.pill_away(ctx.monitor);
-    smooth_core::layout::missing_islands(st.islands_on(ctx.monitor), |i| there.iter().any(|t| t.0 == i), empty_tray, idle_pill)
+    let empty_tray = st.cfg.bar.edge.turn(bar::single_size(st, sh, ctx, Island::Tray)).0 == 0.0;
+    let idle_pill = st.pill_away(ctx.monitor) || !st.cfg.bar.show_center_pill;
+    smooth_core::layout::missing_islands(st.islands_on(ctx.monitor), |i| there.iter().any(|t| t.0 == bar::owner_of(st, ctx.monitor, i)), empty_tray, idle_pill)
 }
 /// Where along the bar a pill of that length goes when it comes out without the others: into the middle, or to its end.
 pub fn alone(st: &State, ctx: Ctx, len: f32) -> f32 {
@@ -816,12 +818,13 @@ mod tests {
             }
         }
     }
-    // FORK: Verify show_center_pill = false puts Apps left and Status right, centred together, without shifting neighbour on grow.
+    // FORK: Verify Apps and Status join only when configured in bar.joined, and stay split otherwise even when Pill is off.
     #[test]
     fn hidden_center_pill_keeps_islands_centred_together() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
-        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+        st.cfg.bar.joined = vec![Island::Apps];
         st.cfg.bar.show_center_pill = false;
         let rest = islands(&st, &sh, &mut ctx, None);
         assert!(!rest.iter().any(|(i, _)| *i == Island::Pill));
@@ -829,15 +832,20 @@ mod tests {
         let (kind, joined_r) = rest[0];
         assert_eq!(kind, Island::Apps);
         assert!((joined_r.x - (1920.0 - joined_r.right())).abs() <= 1.0, "joined pill stays centred");
-        let status_w = bar::size(&st, &sh, ctx, Island::Status).0;
+        let status_w = bar::single_size(&st, &sh, ctx, Island::Status).0;
         assert!(joined_r.w > status_w + bar::SLOT, "joined pill includes Apps + divider + Status");
+        assert!(no_room(&st, &sh, ctx).is_empty(), "joined Status and hidden Pill must not show missing warnings");
 
-        // Restoring show_center_pill brings back upstream three-island centred layout and order.
+        // Removing Apps from bar.joined splits them even while Pill is off.
+        st.cfg.bar.joined.clear();
+        let split = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(split.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![Island::Apps, Island::Status]);
+
+        // Restoring show_center_pill brings back three separate islands in configured order.
+        st.cfg.bar.joined = vec![Island::Apps];
         st.cfg.bar.show_center_pill = true;
         let restored = islands(&st, &sh, &mut ctx, None);
-        assert!(restored.iter().any(|(i, _)| *i == Island::Pill));
-        assert_eq!(restored.first().unwrap().0, Island::Status);
-        assert_eq!(restored.last().unwrap().0, Island::Apps);
+        assert_eq!(restored.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![Island::Apps, Island::Pill, Island::Status]);
         assert!((restored.first().unwrap().1.x - (1920.0 - restored.last().unwrap().1.right())).abs() <= 1.0);
     }
     // FORK: Verify the buttons beside Start take a place each, and give it back.
@@ -862,7 +870,8 @@ mod tests {
     fn volume_pill_matches_island_height_only_when_center_pill_disabled() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
-        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+        st.cfg.bar.joined = vec![Island::Apps];
         st.cfg.bar.show_center_pill = false;
         st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
         assert!(bar::volume_pill_active(&st));
@@ -878,5 +887,20 @@ mod tests {
         let upstream = islands(&st, &sh, &mut ctx, None);
         let pill = upstream.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
         assert_eq!(pill.h, bar::PILL_H);
+    }
+
+    // FORK: Verify joining three islands merges them into one group with exact summed widths and dividers.
+    #[test]
+    fn joining_three_islands_merges_widths_and_hides_missing_warnings() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.show_center_pill = false;
+        st.cfg.bar.order = vec![Island::Cpu, Island::Memory, Island::Apps, Island::Pill, Island::Status];
+        st.cfg.bar.joined = vec![Island::Cpu, Island::Memory];
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(row.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![Island::Cpu, Island::Status]);
+        let expected_w = bar::single_size(&st, &sh, ctx, Island::Cpu).0 + 1.0 + bar::single_size(&st, &sh, ctx, Island::Memory).0 + 1.0 + bar::single_size(&st, &sh, ctx, Island::Apps).0;
+        assert!((row[0].1.w - expected_w).abs() <= 0.5, "got {} vs expected {expected_w}", row[0].1.w);
+        assert!(no_room(&st, &sh, ctx).is_empty());
     }
 }

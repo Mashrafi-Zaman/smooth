@@ -493,6 +493,9 @@ pub struct Bar {
     pub order: Vec<Island>,
     pub left: Vec<Island>,
     pub right: Vec<Island>,
+    // FORK: Islands joined with the next visible non-Pill island in the same zone (shared pill with divider).
+    #[serde(default, deserialize_with = "known")]
+    pub joined: Vec<Island>,
     /// Neither islands nor apps can be dragged to another place.
     pub locked: bool,
     pub all_screens: bool,
@@ -722,10 +725,37 @@ impl Bar {
     /// The islands of the beginning in their places. What was pinned to the bar stays pinned.
     pub fn reset_layout(&mut self) {
         let new = Bar::default();
-        (self.left, self.order, self.right) = (new.left, new.order, new.right);
+        (self.left, self.order, self.right, self.joined) = (new.left, new.order, new.right, new.joined);
         self.place_tray();
         for s in self.screens.values_mut() {
             s.without.clear();
+        }
+    }
+    // FORK: Explicit island joining and in-zone reordering helpers.
+    /// Whether `i` is configured to join with the next visible non-Pill island in its zone.
+    pub fn joins_after(&self, i: Island) -> bool {
+        i != Island::Pill && self.joined.contains(&i)
+    }
+    /// Toggle whether `i` joins with the next visible non-Pill island in its zone.
+    pub fn toggle_join(&mut self, i: Island) {
+        if i == Island::Pill {
+            return;
+        }
+        if self.joined.contains(&i) {
+            self.joined.retain(|x| *x != i);
+        } else {
+            self.joined.push(i);
+        }
+    }
+    /// Swap two islands within the same zone.
+    pub fn swap_islands(&mut self, a: Island, b: Island) {
+        let Some(z) = self.zone(a) else { return };
+        if self.zone(b) != Some(z) {
+            return;
+        }
+        let list = self.row_mut(z);
+        if let (Some(ia), Some(ib)) = (list.iter().position(|x| *x == a), list.iter().position(|x| *x == b)) {
+            list.swap(ia, ib);
         }
     }
     /// Whether there is something for the island of the tray.
@@ -796,6 +826,9 @@ impl Bar {
             ids.retain(|id| seen.insert(id.clone()));
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
+        // FORK: Deduplicate joined islands and never allow Pill to be joined.
+        let mut seen_joined = std::collections::HashSet::new();
+        self.joined.retain(|i| *i != Island::Pill && seen_joined.insert(*i));
         // FORK: Fall back to new 0.0 default distance when non-finite.
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 0.0 };
         self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
@@ -1178,10 +1211,11 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            // FORK: Match user's installed defaults.
-            order: vec![Status, Apps, Pill, Tray],
+            // FORK: Match user's installed defaults, with Apps and Status explicitly joined when Pill is off.
+            order: vec![Apps, Pill, Status, Tray],
             left: vec![],
             right: vec![],
+            joined: vec![Apps],
             locked: false,
             all_screens: true,
             screens: BTreeMap::new(),
@@ -1854,7 +1888,7 @@ mod tests {
         b.put(Status, Some(Zone::Right));
         assert_eq!(b.layout(), None);
         b.reset_layout();
-        assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[][..], &[Status, Apps, Pill, Tray][..], &[][..]));
+        assert_eq!((&b.left[..], &b.order[..], &b.right[..], &b.joined[..]), (&[][..], &[Apps, Pill, Status, Tray][..], &[][..], &[Apps][..]));
     }
     #[test]
     fn arranging_a_layout_keeps_hidden_islands_hidden() {
@@ -2058,7 +2092,8 @@ mod tests {
         assert_eq!(def.look.glass, Glass::Solid);
         assert_eq!(def.look.style, MotionStyle::Calm);
         assert!(!def.look.album_colour);
-        assert_eq!(def.bar.order, vec![Island::Status, Island::Apps, Island::Pill, Island::Tray]);
+        assert_eq!(def.bar.order, vec![Island::Apps, Island::Pill, Island::Status, Island::Tray]);
+        assert_eq!(def.bar.joined, vec![Island::Apps]);
         assert_eq!(def.bar.hide, Hide::Covered);
         assert!(!def.bar.edge_glow);
         assert_eq!(def.bar.distance, 0.0);
@@ -2075,8 +2110,9 @@ mod tests {
         assert_eq!(def.search.start_menu_style, StartMenuStyle::Win11);
         assert_eq!(def.search.apps_as, AppsAs::Grid);
         assert!(def.search.folders);
-        let custom = Config::parse("[bar]\nshow_center_pill = true\nsearch_icon = true\ntask_view_icon = true\nbattery_inside = true\nsize = \"small\"\n[search]\nstart_menu_style = \"smooth\"\napps_as = \"list\"\nfolders = false\n[quick]\ntiles = [\"quiet\", \"theme\", \"quiet\"]\nbrightness = false\nfooter = false\n");
+        let custom = Config::parse("[bar]\nshow_center_pill = true\nsearch_icon = true\ntask_view_icon = true\nbattery_inside = true\nsize = \"small\"\njoined = [\"memory\", \"pill\", \"memory\"]\n[search]\nstart_menu_style = \"smooth\"\napps_as = \"list\"\nfolders = false\n[quick]\ntiles = [\"quiet\", \"theme\", \"quiet\"]\nbrightness = false\nfooter = false\n");
         assert!(custom.bar.show_center_pill);
+        assert_eq!(custom.bar.joined, vec![Island::Memory]);
         assert!(custom.bar.battery_inside);
         assert!(custom.bar.search_icon && custom.bar.task_view_icon);
         assert_eq!(custom.bar.size, Size::Small);

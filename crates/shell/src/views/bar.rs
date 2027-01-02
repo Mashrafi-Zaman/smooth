@@ -109,6 +109,21 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     if i == Island::Pill && volume_pill_active(st) {
         return volume_pill_size(st, sh);
     }
+    let group = group_of(st, ctx.monitor, i);
+    let mut f = Flow::new(None, sh, st, ctx, i);
+    for (idx, &member) in group.iter().enumerate() {
+        if idx > 0 {
+            f.x += 1.0;
+        }
+        island(&mut f, st, ctx, member);
+    }
+    f.size()
+}
+/// Size of one individual island without expanding its joined group.
+pub fn single_size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
+    if i == Island::Pill && volume_pill_active(st) {
+        return volume_pill_size(st, sh);
+    }
     let mut f = Flow::new(None, sh, st, ctx, i);
     island(&mut f, st, ctx, i);
     f.size()
@@ -135,9 +150,85 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
         _ => PILL_H,
     }
 }
-// FORK: Join Apps and Status into one seamless pill when center pill and standalone volume pill are both off.
-pub fn joined(st: &State) -> bool {
-    !st.cfg.bar.show_center_pill && !volume_pill_active(st)
+// FORK: Explicit island grouping helpers (replaces hard-coded Apps+Status join when Pill is off).
+fn visible_in_zone(st: &State, monitor: isize, zone: smooth_core::config::Zone) -> Vec<Island> {
+    let hide_pill = !st.cfg.bar.show_center_pill && !volume_pill_active(st);
+    st.islands_on(monitor)
+        .filter(|i| st.cfg.bar.zone(*i) == Some(zone))
+        .filter(|i| !hide_pill || *i != Island::Pill)
+        .filter(|i| *i != Island::Tray || (st.cfg.bar.has_tray() && st.tray.iter().any(|t| !t.hidden && st.cfg.bar.tray_pins.contains(&t.pin_key))))
+        .collect()
+}
+/// Split a zone's visible items into render groups, honouring `bar.joined` (never joining `Pill`, and temporarily splitting around the standalone volume pill).
+pub fn split_groups(st: &State, items: &[Island], upright: bool) -> Vec<Vec<Island>> {
+    let mut groups: Vec<Vec<Island>> = Vec::new();
+    let vol = volume_pill_active(st);
+    for &i in items {
+        let can_join = !upright
+            && !vol
+            && i != Island::Pill
+            && groups.last().is_some_and(|g| {
+                let prev = *g.last().unwrap();
+                prev != Island::Pill && st.cfg.bar.joins_after(prev)
+            });
+        if can_join {
+            groups.last_mut().unwrap().push(i);
+        } else {
+            groups.push(vec![i]);
+        }
+    }
+    groups
+}
+/// The joined group rendered under `head` on `monitor` (always starts with `head`).
+pub fn group_of(st: &State, monitor: isize, head: Island) -> Vec<Island> {
+    if st.cfg.bar.edge.upright() || head == Island::Pill {
+        return vec![head];
+    }
+    let Some(zone) = st.cfg.bar.zone(head) else { return vec![head] };
+    let visible = visible_in_zone(st, monitor, zone);
+    split_groups(st, &visible, false).into_iter().find(|g| g[0] == head).unwrap_or_else(|| vec![head])
+}
+/// Which visible island owns `target`'s rendered surface on `monitor`.
+pub fn owner_of(st: &State, monitor: isize, target: Island) -> Island {
+    if st.cfg.bar.edge.upright() || target == Island::Pill {
+        return target;
+    }
+    let Some(zone) = st.cfg.bar.zone(target) else { return target };
+    let visible = visible_in_zone(st, monitor, zone);
+    split_groups(st, &visible, false).into_iter().find(|g| g.contains(&target)).map_or(target, |g| g[0])
+}
+/// Whether `i` is part of a multi-island joined pill on any visible bar.
+pub fn any_joined(st: &State, i: Island) -> bool {
+    if st.cfg.bar.edge.upright() || i == Island::Pill {
+        return false;
+    }
+    let Some(zone) = st.cfg.bar.zone(i) else { return false };
+    let visible = visible_in_zone(st, st.monitor, zone);
+    split_groups(st, &visible, false).into_iter().any(|g| g.len() > 1 && g.contains(&i))
+}
+fn draw_member_spot(ui: &mut Ui, st: &State, i: Island, a: Rect, monitor: isize, upright: bool) {
+    let Some(whole) = whole(st, i, monitor) else { return };
+    let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
+    let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(monitor) == Pill::Toast);
+    s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Bar)));
+    s.detail = detail(st, i, monitor);
+    s.take = match st.pill(monitor) {
+        Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
+        Pill::Toast if i == Island::Pill => offered(st),
+        _ => None,
+    };
+    s.tip = match i {
+        // A number alone says neither which limit it is nor whether that much is used or left.
+        Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
+        Island::ShowDesktop => Some(s.label.clone()),
+        // What was left out, and which number it is.
+        i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
+        Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
+        Island::Pill if st.pill(monitor) != Pill::Idle => None,
+        Island::Pill if st.cfg.pill.at_rest == AtRest::Dot => Some(s.label.clone()),
+        Island::Pill if upright => Some(s.detail.clone()),
+        _ => None,
+    };
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx) = (ui.st, ui.ctx);
@@ -147,30 +238,28 @@ pub fn draw(ui: &mut Ui, i: Island) {
         volume_pill_flow(&mut Flow::new(Some(ui), sh, st, ctx, i), st);
         return;
     }
-    if let Some(whole) = whole(st, i, ctx.monitor) {
-        let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
-        let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
-        s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Bar)));
-        s.detail = detail(st, i, ctx.monitor);
-        s.take = match st.pill(ctx.monitor) {
-            Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
-            Pill::Toast if i == Island::Pill => offered(st),
-            _ => None,
-        };
-        s.tip = match i {
-            // A number alone says neither which limit it is nor whether that much is used or left.
-            Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
-            Island::ShowDesktop => Some(s.label.clone()),
-            // What was left out, and which number it is.
-            i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
-            Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
-            Island::Pill if st.pill(ctx.monitor) != Pill::Idle => None,
-            Island::Pill if st.cfg.pill.at_rest == AtRest::Dot => Some(s.label.clone()),
-            Island::Pill if upright => Some(s.detail.clone()),
-            _ => None,
-        };
+    let group = group_of(st, ctx.monitor, i);
+    if group.len() > 1 {
+        let spots_start = ui.out.spots.len();
+        let mut f = Flow::new(Some(ui), sh, st, ctx, i);
+        for (idx, &member) in group.iter().enumerate() {
+            if idx > 0 {
+                let col = f.c.line;
+                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, 10.0, 1.0, r.h - 20.0), 0.5, col));
+            }
+            let x0 = f.x;
+            island(&mut f, st, ctx, member);
+            let x1 = f.x;
+            if let Some(ui) = &mut f.ui {
+                draw_member_spot(ui, st, member, rect(x0, 0.0, x1 - x0, f.h), ctx.monitor, upright);
+            }
+        }
+        for s in &mut ui.out.spots[spots_start..] {
+            s.glow = s.glow.map(|r| r * st.cfg.look.corners / 100.0);
+        }
+        return;
     }
+    draw_member_spot(ui, st, i, ui.p.area(), ctx.monitor, upright);
     let whole = ui.out.spots.len();
     island(&mut Flow::new(Some(ui), sh, st, ctx, i), st, ctx, i);
     // The highlights inside are as round as the island around them. Those in the pill stay: some of its buttons have a shape of their own.
@@ -649,15 +738,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill if f.down => return brief(f, st, st.pill(ctx.monitor)),
         Island::Pill => return pill(f, st, ctx),
-        Island::Apps => {
-            apps(f, st, ctx);
-            // FORK: Render Status directly inside the Apps pill with a subtle divider when joined.
-            if joined(st) && !f.down {
-                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, 10.0, 1.0, r.h - 20.0), 0.5, c.line));
-                status_island(f, st, day);
-            }
-            return;
-        }
+        Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),

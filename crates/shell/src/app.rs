@@ -2929,8 +2929,9 @@ impl App {
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let fallback = if crate::views::bar::joined(&self.st) { s.surface(Slot::Bar(Island::Apps)) } else { s.surface(Slot::Bar(Island::Pill)) };
-            let Some(bar) = s.surface(Slot::Bar(island)).or(fallback) else { return Some(s.anchor(&self.st)) };
+            let head = crate::views::bar::owner_of(&self.st, monitor, island);
+            let fallback = s.surface(Slot::Bar(Island::Pill));
+            let Some(bar) = s.surface(Slot::Bar(head)).or(fallback) else { return Some(s.anchor(&self.st)) };
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(s.in_overlay(bar, button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y))))
         });

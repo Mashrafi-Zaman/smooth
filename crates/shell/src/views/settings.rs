@@ -388,6 +388,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.order",
             "bar.left",
             "bar.right",
+            "bar.joined",
             "bar.show_center_pill",
             "bar.meters",
             "bar.disk",
@@ -840,6 +841,45 @@ fn islands(l: &mut List) {
         }
         if i == Island::Desktops && now.is_some() {
             l.pick(tr("On the desktops island"), "", picks!(cfg.bar.desktops, bar.desktops; tr("Dots") => Desks::Dots, tr("Numbers") => Desks::Numbers));
+        }
+    }
+    // FORK: Allow reordering islands within their zone and explicitly joining neighbours into one pill.
+    l.section(tr("Order and join"));
+    l.note(tr("Reorder islands within a group or join neighbours into one pill."));
+    for z in Bar::ZONES {
+        let items: Vec<Island> = cfg.bar.row(z).iter().copied().filter(|i| (*i != Island::Pill || cfg.bar.show_center_pill) && (*i != Island::Tray || cfg.bar.has_tray())).collect();
+        if items.is_empty() {
+            continue;
+        }
+        let zone_name = match z {
+            Zone::Left => ends[0],
+            Zone::Middle => tr("Middle"),
+            Zone::Right => ends[1],
+        };
+        for (idx, &isl) in items.iter().enumerate() {
+            let can_join_next = idx + 1 < items.len() && isl != Island::Pill && items[idx + 1] != Island::Pill;
+            let joined = can_join_next && cfg.bar.joins_after(isl);
+            let name = island_name(isl);
+            let next_name = can_join_next.then(|| island_name(items[idx + 1]));
+            let right_w = if can_join_next { 164.0 } else { 76.0 };
+            let Some(r) = l.card(name, zone_name, right_w) else { continue };
+            let mut a = rect(r.right() - ROW_PAD - 68.0, r.cy() - 16.0, 68.0, 32.0);
+            for (other, glyph, label) in [((idx > 0).then(|| items[idx - 1]), g::UP, tr("Move up")), ((idx + 1 < items.len()).then(|| items[idx + 1]), g::DOWN, tr("Move down"))] {
+                let b = a.cut_left(34.0).center(32.0, 32.0);
+                if let Some(other) = other {
+                    l.ui.icon_button(b, glyph, label, Act::Set(Rc::new(move |c| c.bar.swap_islands(isl, other)))).detail = name.into();
+                }
+            }
+            if let Some(next_name) = next_name {
+                let text = if joined { tr("Joined") } else { tr("Join") };
+                let bw = (l.ui.p.measure(text, 12.5, 600) + 22.0).max(66.0);
+                let br = rect(r.right() - ROW_PAD - 68.0 - 8.0 - bw, r.cy() - 15.0, bw, 30.0);
+                let tip = if joined { format!("{} {next_name}", tr("Split from")) } else { format!("{} {next_name}", tr("Join with")) };
+                let kind = if joined { Kind::Primary } else { Kind::Normal };
+                let s = l.ui.button(br, None, text, kind, Act::Set(Rc::new(move |c| c.bar.toggle_join(isl))));
+                s.role = Role::Toggle(joined);
+                s.tip = Some(tip);
+            }
         }
     }
     // On an upright bar there is only room for the compact form.
@@ -1578,5 +1618,28 @@ mod tests {
         set_right(&mut st.cfg);
         assert!(st.cfg.bar.show_center_pill);
         assert_eq!(st.cfg.bar.zone(Island::Pill), Some(Zone::Right));
+    }
+
+    // FORK: Verify Order and join controls swap islands within a zone and toggle bar.joined explicitly.
+    #[test]
+    fn order_and_join_controls_reorder_and_toggle_join() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let ctx = screen(1080.0);
+        let mut st = state();
+        st.cfg.bar.show_center_pill = false;
+        st.cfg.bar.order = vec![Island::Apps, Island::Pill, Island::Status];
+        st.cfg.bar.joined = vec![Island::Apps];
+
+        let out = easel.draw(&st, ctx, (760.0, 2600.0), |ui| body(ui, Page::Islands));
+        let join_btn = out.spots.iter().find(|s| s.label == tr("Joined") && matches!(s.role, Role::Toggle(true))).expect("Joined toggle for Apps -> Status");
+        let Act::Set(toggle_join) = &join_btn.act else { unreachable!() };
+        toggle_join(&mut st.cfg);
+        assert!(st.cfg.bar.joined.is_empty());
+
+        let down_btn = out.spots.iter().find(|s| s.label == tr("Move down") && s.detail == island_name(Island::Apps)).expect("Move down button for Apps");
+        let Act::Set(move_down) = &down_btn.act else { unreachable!() };
+        move_down(&mut st.cfg);
+        assert_eq!(st.cfg.bar.order, vec![Island::Status, Island::Pill, Island::Apps]);
     }
 }

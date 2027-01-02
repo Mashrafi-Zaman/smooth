@@ -61,8 +61,8 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    // FORK: Keep the joined pill intact by floating panels cleanly above it.
-    if st.cfg.bar.floating_panels || crate::views::bar::joined(st) {
+    // FORK: Keep any joined pill intact by floating panels cleanly above it.
+    if st.cfg.bar.floating_panels || panel_owner(w).is_some_and(|i| crate::views::bar::any_joined(st, i)) {
         None
     } else {
         panel_owner(w).filter(|owner| !floats(st, w) && (*owner != Island::Pill || st.cfg.bar.show_center_pill))
@@ -70,7 +70,8 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (st.cfg.bar.floats() || crate::views::bar::joined(st) || *w == What::Start && (st.cfg.search.start_at != StartAt::Pill || !st.cfg.bar.show_center_pill))
+    panel_owner(w)
+        .is_some_and(|owner| st.cfg.bar.floats() || crate::views::bar::any_joined(st, owner) || *w == What::Start && (st.cfg.search.start_at != StartAt::Pill || !st.cfg.bar.show_center_pill))
 }
 
 /// The island that normally expands, even when the panel is set to float.

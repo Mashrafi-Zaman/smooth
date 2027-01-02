@@ -88,6 +88,12 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
+pub fn topics_on(st: &State, monitor: isize, w: &What) -> u32 {
+    if let What::Island(i) = w {
+        return bar::group_of(st, monitor, *i).into_iter().fold(0, |acc, m| acc | topics(&What::Island(m)));
+    }
+    topics(w)
+}
 pub fn topics(w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
