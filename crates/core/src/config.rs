@@ -161,6 +161,22 @@ impl Calendar {
     /// Those whose months can be the ones on show.
     pub const MAIN: [Self; 4] = [Self::Gregorian, Self::Persian, Self::Islamic, Self::Hebrew];
 }
+// FORK: Discrete scale preset for bar islands (kept independent from general.size percentage slider).
+choice!(Size { Normal, Small, Large, Larger });
+// FORK: Start menu layout style ("win11" or "smooth") and All apps view mode ("grid" or "list").
+choice!(StartMenuStyle { Win11, Smooth });
+choice!(StartAllView { Grid, List });
+
+impl Size {
+    pub fn factor(self) -> f32 {
+        match self {
+            Size::Small => 0.88,
+            Size::Normal => 1.0,
+            Size::Large => 1.14,
+            Size::Larger => 1.3,
+        }
+    }
+}
 choice!(Units { Celsius, Fahrenheit });
 choice!(
     /// How Start shows all apps: as tiles, or as a list under letters.
@@ -314,7 +330,6 @@ impl Tile {
 fn known<'a, D: Deserializer<'a>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     Ok(Vec::<toml::Value>::deserialize(d)?.into_iter().filter_map(|v| v.try_into().ok()).collect())
 }
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -430,6 +445,9 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    // FORK: Request admin elevation once on first launch and retain it across reboots via Task Scheduler.
+    pub run_as_admin: bool,
+    pub admin_prompted: bool,
 }
 
 /// Alt+Tab, unless it is left to Windows.
@@ -466,6 +484,10 @@ pub struct Look {
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
+    // FORK: Toggle drop shadows on bar islands and panels under Appearance.
+    pub shadow: bool,
+    // FORK: Vertical offset in logical pixels for bar islands and panels (+ higher, - lower).
+    pub panel_offset: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -537,6 +559,17 @@ pub struct Bar {
     pub gpu: GpuShows,
     /// The name of the graphics card to measure. Empty is the busiest one.
     pub card: String,
+    // FORK: Toggle the center greeting/media pill; false keeps the remaining islands centred together.
+    pub show_center_pill: bool,
+    // FORK: Buttons beside Start for the search and the Task View of Windows.
+    pub search_icon: bool,
+    pub task_view_icon: bool,
+    // FORK: Show or hide the date beside the clock on the bar.
+    pub show_date: bool,
+    // FORK: Draw the battery percentage inside the battery instead of beside it.
+    pub battery_inside: bool,
+    // FORK: Independent scale for the bar islands (separate from general.size used by panels and menus).
+    pub size: Size,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
@@ -924,6 +957,11 @@ pub struct QuickCfg {
     pub chime: bool,
     /// What can be pulled out, while there is something.
     pub drives: bool,
+    // FORK: Show/hide Quick settings sections.
+    pub brightness: bool,
+    pub volume: bool,
+    pub tray: bool,
+    pub footer: bool,
 }
 
 impl QuickCfg {
@@ -999,6 +1037,9 @@ pub struct SearchCfg {
     pub folders: bool,
     /// App ids that are not among them; the search still finds those.
     pub hidden: Vec<String>,
+    // FORK: Start menu layout style ("win11" | "smooth") and All apps view ("grid" | "list").
+    pub start_menu_style: StartMenuStyle,
+    pub start_all_view: StartAllView,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1109,6 +1150,9 @@ impl Default for General {
             second_calendar: Calendar::Off,
             welcomed: false,
             updates: true,
+            // FORK: Default to persistent admin mode (one-time UAC prompt on first launch).
+            run_as_admin: true,
+            admin_prompted: false,
         }
     }
 }
@@ -1129,6 +1173,8 @@ impl Default for Look {
             saving: Saving::Windows,
             marquee: true,
             album_colour: true,
+            shadow: true,
+            panel_offset: 0,
         }
     }
 }
@@ -1178,6 +1224,13 @@ impl Default for Bar {
             scrolling: Scrolling::Volume,
             gpu: GpuShows::Load,
             card: String::new(),
+            // FORK: Default to two-island layout without center pill in this fork.
+            show_center_pill: false,
+            search_icon: false,
+            task_view_icon: false,
+            show_date: true,
+            battery_inside: false,
+            size: Size::Normal,
             pins: None,
             hidden_apps: vec![],
             always_show: vec![],
@@ -1202,6 +1255,11 @@ impl Default for QuickCfg {
             all_screens: false,
             chime: false,
             drives: true,
+            // FORK: Quick settings section toggles default on.
+            brightness: true,
+            volume: true,
+            tray: true,
+            footer: true,
         }
     }
 }
@@ -1265,6 +1323,9 @@ impl Default for SearchCfg {
             apps_as: AppsAs::Grid,
             folders: false,
             hidden: vec![],
+            // FORK: Default to Windows 11 redesigned Start menu with Grid view in this fork.
+            start_menu_style: StartMenuStyle::Win11,
+            start_all_view: StartAllView::Grid,
         }
     }
 }
@@ -1442,6 +1503,11 @@ impl Config {
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);
         self.home.timers = self.home.timers.map(|m| m.clamp(1, 180));
         self.feeds.remember = self.feeds.remember.clamp(10, 1000);
+        // FORK: Clamp vertical panel offset to a safe range.
+        self.look.panel_offset = self.look.panel_offset.clamp(-40, 200);
+        // FORK: Deduplicate Quick settings tile list.
+        let mut seen_t = std::collections::HashSet::new();
+        self.quick.tiles.retain(|t| seen_t.insert(*t));
     }
     /// The settings after somebody else changed the file. `None` while it is not whole: an editor may be halfway through, and a slip
     /// must not throw away what is in use.
@@ -1981,5 +2047,27 @@ mod tests {
             assert_eq!(["0", "35.4", "-3", "1000.0", "nan", "\"dark\""].map(of), [0.0, 35.0, 0.0, 100.0, 100.0, 100.0]);
         }
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+    // FORK: Verify fork customization options default properly and round-trip via TOML.
+    #[test]
+    fn fork_toggles_default_and_round_trip() {
+        let def = Config::default();
+        assert!(!def.bar.show_center_pill);
+        assert!(!def.bar.battery_inside);
+        assert!(!def.bar.search_icon && !def.bar.task_view_icon);
+        assert_eq!(def.bar.size, Size::Normal);
+        assert_eq!(def.search.start_menu_style, StartMenuStyle::Win11);
+        assert_eq!(def.search.start_all_view, StartAllView::Grid);
+        let custom = Config::parse("[bar]\nshow_center_pill = true\nsearch_icon = true\ntask_view_icon = true\nbattery_inside = true\nsize = \"small\"\n[search]\nstart_menu_style = \"smooth\"\nstart_all_view = \"list\"\n[quick]\ntiles = [\"quiet\", \"theme\", \"quiet\"]\nbrightness = false\nfooter = false\n");
+        assert!(custom.bar.show_center_pill);
+        assert!(custom.bar.battery_inside);
+        assert!(custom.bar.search_icon && custom.bar.task_view_icon);
+        assert_eq!(custom.bar.size, Size::Small);
+        assert_eq!(custom.search.start_menu_style, StartMenuStyle::Smooth);
+        assert_eq!(custom.search.start_all_view, StartAllView::List);
+        assert_eq!(custom.quick.tiles, vec![Tile::Quiet, Tile::Theme]);
+        assert!(!custom.quick.brightness);
+        assert!(!custom.quick.footer);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&custom).unwrap()), custom);
     }
 }

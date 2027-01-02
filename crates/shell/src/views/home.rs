@@ -164,8 +164,23 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(10.0);
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {
-        if tabs(st).len() > 1 {
-            let items: Vec<_> = tabs(st)
+        let all_tabs = tabs(st);
+        let bar = a.cut_top(36.0);
+        // FORK: When Notifications is the sole bar, left-align its title/count and place Clear all on the right.
+        if all_tabs == [Tab::Notes] {
+            ui.p.fill(bar, 12.0, c.well);
+            let mut inner = bar.inset(12.0, 0.0);
+            if !st.notes.is_empty() {
+                let clear = tr("Clear all");
+                let cw = ui.p.measure(clear, 13.0, 600) + 20.0;
+                let cr = inner.cut_right(cw).center(cw, 26.0);
+                ui.button(cr, None, clear, Kind::Quiet, Act::NotesClear);
+            }
+            let n = st.unread();
+            let title = if n > 0 { format!("{}  {n}", tr("Notifications")) } else { tr("Notifications").to_string() };
+            ui.text(&title, inner, 12.5, 600, c.text);
+        } else {
+            let items: Vec<_> = all_tabs
                 .into_iter()
                 .map(|t| {
                     let (name, n) = match t {
@@ -177,9 +192,9 @@ pub fn draw(ui: &mut Ui) {
                     (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
                 })
                 .collect();
-            ui.segments(a.cut_top(36.0), &items);
-            a.cut_top(10.0);
+            ui.segments(bar, &items);
         }
+        a.cut_top(10.0);
         let mut list = a.cut_top(height);
         a.cut_top(10.0);
         if on == Tab::Todo {
@@ -187,8 +202,8 @@ pub fn draw(ui: &mut Ui) {
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
-        if on == Tab::Notes && rows > 0 {
-            ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+        if on == Tab::Notes && rows > 0 && tabs(st).len() > 1 {
+            ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear all"), Kind::Quiet, Act::NotesClear);
             list.cut_bottom(6.0);
         }
         if on == Tab::Stash && rows > 0 {

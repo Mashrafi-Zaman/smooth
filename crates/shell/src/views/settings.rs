@@ -343,6 +343,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "general.calendar",
             "general.second_calendar",
             "general.replace_taskbar",
+            "general.run_as_admin",
             "games.step_aside",
             "tools.task_manager",
             "tools.file_manager",
@@ -353,6 +354,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.glass",
             "look.tint",
             "look.shadows",
+            "look.shadow",
+            "look.panel_offset",
             "look.corners",
             "look.border",
             "look.accent",
@@ -370,6 +373,12 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.screens",
             "bar.apps_on",
             "bar.floating_panels",
+            "bar.size",
+            "bar.show_center_pill",
+            "bar.search_icon",
+            "bar.task_view_icon",
+            "bar.show_date",
+            "bar.battery_inside",
             "bar.hide",
             "bar.edge_glow",
             "bar.line",
@@ -447,7 +456,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.remind_minutes",
             "home.ring",
         ],
-        Page::Quick => &["quick.tiles", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives"],
+        Page::Quick => &["quick.tiles", "quick.percent", "quick.all_screens", "quick.chime", "quick.drives", "quick.brightness", "quick.volume", "quick.tray", "quick.footer"],
         Page::Search => &[
             "search.engine",
             "search.files",
@@ -455,6 +464,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.windows_start",
             "search.start_at",
             "search.start_size",
+            "search.start_menu_style",
+            "search.start_all_view",
             "search.pinned",
             "search.recent",
             "search.places",
@@ -535,6 +546,8 @@ fn general(l: &mut List) {
     l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
     let size = st.size.unwrap_or(cfg.general.size);
     l.amount(tr("Size"), &format!("{size}%"), (size - General::SIZE_MIN) / (General::SIZE_MAX - General::SIZE_MIN), Slide::Size);
+    // FORK: Independent scale preset for the taskbar islands.
+    l.pick(tr("Bar size"), tr("Taskbar islands"), picks!(cfg.bar.size, bar.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
     l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
     let [monday, saturday, sunday] = [0, 5, 6].map(|w| capital(weekday_alone(w)));
     l.pick(tr("First day of the week"), "", picks!(cfg.general.week, general.week; tr("Automatic") => Week::Auto, &monday => Week::Monday, &saturday => Week::Saturday, &sunday => Week::Sunday));
@@ -548,6 +561,13 @@ fn general(l: &mut List) {
         l.button(tr("Install Smooth"), tr("Copies it to your programs and adds it to Start and to Installed apps"), tr("Install"), Act::Install);
     }
     l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+    // FORK: Persistent elevation toggle backed by a HighestAvailable logon task.
+    l.switch(
+        tr("Run as administrator"),
+        if st.is_admin && cfg.general.run_as_admin { tr("Elevated (no UAC prompt on reboot)") } else { tr("Keeps Smooth elevated across reboots") },
+        cfg.general.run_as_admin,
+        Act::AdminMode(!cfg.general.run_as_admin),
+    );
     l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
     l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
     stand_ins(l);
@@ -591,6 +611,19 @@ fn look(l: &mut List) {
             l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
         }
         l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
+    }
+    // FORK: Toggle drop shadows on bar islands and panels.
+    l.toggle(tr("Shadow"), "", cfg.look.shadow, |c| c.look.shadow ^= true);
+    // FORK: Adjust vertical offset for bar islands and panels (+ higher, - lower; 0 default).
+    if let Some(q) = l.row(tr("Vertical offset"), tr("Plus moves higher, minus moves lower"), 148.0) {
+        let off = cfg.look.panel_offset;
+        let plus = rect(q.right() - 34.0, q.cy() - 16.0, 34.0, 32.0);
+        let val = rect(plus.x - 74.0, q.cy() - 16.0, 68.0, 32.0);
+        let minus = rect(val.x - 40.0, q.cy() - 16.0, 34.0, 32.0);
+        let label = if off > 0 { format!("+{off} px") } else { format!("{off} px") };
+        l.ui.button(minus, None, "−", Kind::Normal, Act::Set(Rc::new(|c| c.look.panel_offset = (c.look.panel_offset - 1).clamp(-40, 200))));
+        l.ui.button(val, None, &label, Kind::Quiet, Act::Set(Rc::new(|c| c.look.panel_offset = 0)));
+        l.ui.button(plus, None, "+", Kind::Normal, Act::Set(Rc::new(|c| c.look.panel_offset = (c.look.panel_offset + 1).clamp(-40, 200))));
     }
     l.amount(tr("Round corners"), &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);
     if own {
@@ -706,6 +739,15 @@ fn bar(l: &mut List) {
     if !cfg.bar.edge.upright() {
         l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
     }
+    // FORK: Toggle the center greeting/media pill island while keeping remaining islands centred together.
+    l.toggle(tr("Show center pill"), tr("Off keeps the remaining islands centred together"), cfg.bar.show_center_pill, |c| c.bar.show_center_pill ^= true);
+    // FORK: Buttons beside Start for the search and the Task View of Windows.
+    l.toggle(tr("Show search icon"), tr("Opens Windows search, beside Start"), cfg.bar.search_icon, |c| c.bar.search_icon ^= true);
+    l.toggle(tr("Show Task View icon"), tr("Switch between windows and desktops, beside Start"), cfg.bar.task_view_icon, |c| c.bar.task_view_icon ^= true);
+    // FORK: Show or hide the date beside the clock.
+    l.toggle(tr("Show date"), "", cfg.bar.show_date, |c| c.bar.show_date ^= true);
+    // FORK: The battery percentage inside the battery instead of beside it.
+    l.toggle(tr("Battery percentage inside the icon"), "", cfg.bar.battery_inside, |c| c.bar.battery_inside ^= true);
     l.pick(tr("Mouse wheel over the bar"), "", picks!(cfg.bar.scrolling, bar.scrolling; tr("Volume") => Scrolling::Volume, tr("Switch desktops") => Scrolling::Desktops));
 }
 
@@ -1024,6 +1066,11 @@ fn quick(l: &mut List) {
             tile(l, *t, None);
         }
     }
+    l.section(tr("Sections"));
+    l.toggle(tr("Brightness slider"), "", st.cfg.quick.brightness, |c| c.quick.brightness ^= true);
+    l.toggle(tr("Volume slider"), "", st.cfg.quick.volume, |c| c.quick.volume ^= true);
+    l.toggle(tr("In the background"), "", st.cfg.quick.tray, |c| c.quick.tray ^= true);
+    l.toggle(tr("Footer"), "", st.cfg.quick.footer, |c| c.quick.footer ^= true);
     l.toggle(tr("Sticks and disks to eject"), tr("A line for each one, only while it is plugged in"), st.cfg.quick.drives, |c| c.quick.drives ^= true);
     l.section(tr("Sliders"));
     l.toggle(tr("Show percentages"), "", st.cfg.quick.percent, |c| c.quick.percent ^= true);
@@ -1063,6 +1110,11 @@ fn search(l: &mut List) {
         l.toggle("Everything", tr("While that program is running, it finds the files, on all disks"), cfg.search.everything, |c| c.search.everything ^= true);
     }
     l.section(tr("Start"));
+    // FORK: Switch between redesigned Windows 11 Start menu layout and upstream's original layout.
+    l.pick(tr("Start menu style"), "", picks!(cfg.search.start_menu_style, search.start_menu_style; tr("Windows 11") => StartMenuStyle::Win11, tr("Original") => StartMenuStyle::Smooth));
+    if cfg.search.start_menu_style == StartMenuStyle::Win11 {
+        l.pick(tr("All apps view"), "", picks!(cfg.search.start_all_view, search.start_all_view; tr("Grid") => StartAllView::Grid, tr("List") => StartAllView::List));
+    }
     let look = |to: StartButton| Act::Set(Rc::new(move |c: &mut Config| c.bar.start_button = to));
     let now = cfg.bar.start_button;
     let mut buttons = vec![
@@ -1449,6 +1501,7 @@ mod tests {
         let stays = [
             "general.name",
             "general.welcomed",
+            "general.admin_prompted",
             "games.exes",
             "bar.pins",
             "bar.start_pins",

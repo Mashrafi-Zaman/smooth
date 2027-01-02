@@ -117,7 +117,7 @@ pub fn publish(a: &App) {
         for slot in slots {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
             let group = surface_no(slot) << 20 | GROUP;
-            let px = |r: Rect| crate::surface::px(r, s.scale);
+            let px = |r: Rect| crate::surface::px(r, f.scale);
             let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
             out.nodes.push(node.clone());
             for p in f.page.order() {

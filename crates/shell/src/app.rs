@@ -514,6 +514,10 @@ impl App {
         st.habits = store::load(&file(HABITS));
         st.contrast = util::contrast();
         st.battery = power::battery();
+        // FORK: Initialize live Energy saver, Night light, and elevation state.
+        st.energy_saver = power::energy_saver();
+        st.night = power::night_light();
+        st.is_admin = crate::install::is_admin();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         st.installed = crate::install::installed();
@@ -1052,6 +1056,10 @@ impl App {
                     s.surface(slot).is_some_and(|f| matches!(f.what, What::Island(Island::Pill) | What::Note)).then_some((s.m.id, slot))
                 });
                 expire_toast(&mut self.st, hovered, now);
+                // FORK: Clear expired volume pill timer so the standalone volume pill hides cleanly.
+                if self.st.volume_until.is_some_and(|t| t <= now) {
+                    self.st.volume_until = None;
+                }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
                     if self.soft && self.panel() == Some(&What::Code) {
@@ -2803,6 +2811,11 @@ impl App {
         let shot = st.shot.is_some_and(|s| s.until > now) || st.hint.as_ref().is_some_and(|h| h.until > now);
         let song = st.music().is_some() && st.song_until.is_some_and(|t| t > now);
         let typing = st.keyboard_until.is_some_and(|t| t > now);
+        let vol = st.volume_until.is_some_and(|t| t > now);
+        // FORK: When center pill is disabled, only the temporary volume pill wakes the hidden bar.
+        if !st.cfg.bar.show_center_pill {
+            return vol;
+        }
         let level = [st.volume_until, st.light.map(|l| l.1)].into_iter().flatten().any(|t| t > now);
         let toast = st.cfg.alerts.card == Corner::Off && st.toast.as_ref().is_some_and(|t| t.until > now);
         let told = st.tells(monitor) && (code || toast);
@@ -2838,8 +2851,10 @@ impl App {
     fn power(&mut self) -> bool {
         let before = self.st.battery;
         let b = with_saver(power::battery(), self.st.saver);
-        if b != before {
+        let es = power::energy_saver();
+        if b != before || es != self.st.energy_saver {
             self.st.battery = b;
+            self.st.energy_saver = es;
             self.dirty |= topic::POWER;
         }
         power_source_changed(before, b)
@@ -2901,20 +2916,23 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
-            What::Start if floats(&self.st, &what) => Island::Apps,
+            // FORK: Anchor Start to Apps and Home to Status (date/clock) when the center pill is hidden.
+            What::Start if floats(&self.st, &what) || !self.st.cfg.bar.show_center_pill => Island::Apps,
+            What::Home if !self.st.cfg.bar.show_center_pill => Island::Status,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !floats(&self.st, &what) {
+            if !floats(&self.st, &what) && crate::overlay::grows_from(&self.st, &what).is_some() {
                 return Some(s.island(island).unwrap_or_else(|| s.anchor(&self.st)));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let Some(bar) = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))) else { return Some(s.anchor(&self.st)) };
+            let fallback = if crate::views::bar::joined(&self.st) { s.surface(Slot::Bar(Island::Apps)) } else { s.surface(Slot::Bar(Island::Pill)) };
+            let Some(bar) = s.surface(Slot::Bar(island)).or(fallback) else { return Some(s.anchor(&self.st)) };
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
-            Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
+            Some(s.in_overlay(bar, button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y))))
         });
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
@@ -2998,7 +3016,8 @@ impl App {
         }
         match w {
             What::Start => {
-                self.st.start_folder = None;
+                // FORK: Reset expanded subfolder when reopening Start.
+                self.st.win11_folder = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.st.can_hibernate = util::session::can_hibernate();
@@ -3022,6 +3041,9 @@ impl App {
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
+                // FORK: Refresh Energy saver and Night light states when opening Quick settings.
+                self.st.energy_saver = power::energy_saver();
+                self.st.night = power::night_light();
                 let _ = self.to.light.send(power::Cmd::Refresh);
                 match q {
                     Quick::Wifi | Quick::Bluetooth => {
@@ -3063,6 +3085,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
+                self.st.is_admin = crate::install::is_admin();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}
@@ -3745,7 +3768,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || self.with_bar(&was) != self.with_bar(&now) {
+        if was.general.size != now.general.size || was.bar.size != now.bar.size || was.bar.edge != now.bar.edge || self.with_bar(&was) != self.with_bar(&now) {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.

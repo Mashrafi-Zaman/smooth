@@ -23,6 +23,8 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+// FORK: Task Scheduler logon task name for persistent admin elevation with no reboot UAC prompt.
+const TASK_NAME: &str = "Smooth";
 
 fn exe() -> PathBuf {
     found(std::env::current_exe().unwrap_or_default(), std::process::id())
@@ -44,10 +46,6 @@ fn starts(entry: &str) -> bool {
     let there = |p: &str| Path::new(p).is_file();
     there(&smooth_core::removal::split(entry, there).0)
 }
-pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
-}
 /// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one. Another copy that is
 /// still there was chosen, and stays.
 pub fn mend_autostart() {
@@ -55,11 +53,134 @@ pub fn mend_autostart() {
         let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
     }
 }
-pub fn set_autostart(on: bool) -> Done {
+// FORK: Persistent elevated launch helpers backed by Windows Task Scheduler (HighestAvailable).
+pub fn is_admin() -> bool {
+    smooth_platform::wins::elevated(std::process::id())
+}
+
+pub fn relaunch_elevated(arg: &str) -> bool {
+    util::run(&exe().to_string_lossy(), arg, true)
+}
+
+pub fn admin_task_exists() -> bool {
+    Command::new("schtasks.exe")
+        .args(["/Query", "/TN", TASK_NAME])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+fn task_user() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    if domain.is_empty() || domain.eq_ignore_ascii_case(&user) {
+        user
+    } else {
+        format!(r"{domain}\{user}")
+    }
+}
+
+fn task_xml(exe_path: &Path, user_id: &str) -> String {
+    let cmd = xml_escape(&exe_path.to_string_lossy());
+    let uid = xml_escape(user_id);
+    let user_tag = if uid.is_empty() { String::new() } else { format!("      <UserId>{uid}</UserId>\r\n") };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+  <Triggers>\r\n\
+    <LogonTrigger>\r\n\
+      <Enabled>true</Enabled>\r\n\
+{user_tag}    </LogonTrigger>\r\n\
+  </Triggers>\r\n\
+  <Principals>\r\n\
+    <Principal id=\"Author\">\r\n\
+{user_tag}      <LogonType>InteractiveToken</LogonType>\r\n\
+      <RunLevel>HighestAvailable</RunLevel>\r\n\
+    </Principal>\r\n\
+  </Principals>\r\n\
+  <Settings>\r\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <AllowHardTerminate>true</AllowHardTerminate>\r\n\
+    <StartWhenAvailable>false</StartWhenAvailable>\r\n\
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n\
+    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n\
+    <Enabled>true</Enabled>\r\n\
+    <Hidden>false</Hidden>\r\n\
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n\
+    <Priority>4</Priority>\r\n\
+  </Settings>\r\n\
+  <Actions Context=\"Author\">\r\n\
+    <Exec>\r\n\
+      <Command>{cmd}</Command>\r\n\
+    </Exec>\r\n\
+  </Actions>\r\n\
+</Task>\r\n"
+    )
+}
+
+pub fn register_admin_task(path: &Path) -> Done {
+    let xml = task_xml(path, &task_user());
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let tmp = std::env::temp_dir().join(format!("smooth-task-{}.xml", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(wrong)?;
+    let out = Command::new("schtasks.exe").args(["/Create", "/TN", TASK_NAME, "/XML"]).arg(&tmp).arg("/F").creation_flags(CREATE_NO_WINDOW.0).output();
+    let _ = std::fs::remove_file(&tmp);
+    let out = out.map_err(wrong)?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(wrong(if msg.is_empty() { "schtasks failed".to_string() } else { msg }));
+    }
+    // Remove standard HKCU\Run entry so Windows does not start a second non-elevated instance at logon.
+    util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    Ok(())
+}
+
+pub fn remove_admin_task() {
+    let _ = Command::new("schtasks.exe").args(["/Delete", "/TN", TASK_NAME, "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).status();
+}
+
+pub fn enable_admin_mode() -> Done {
+    let cfg_path = util::data_dir().join("config.toml");
+    let mut cfg = smooth_core::config::Config::load(&cfg_path);
+    cfg.general.run_as_admin = true;
+    cfg.general.admin_prompted = true;
+    let _ = std::fs::create_dir_all(util::data_dir());
+    let _ = cfg.save(&cfg_path);
+    if is_admin() {
+        register_admin_task(&exe())?;
+    }
+    Ok(())
+}
+
+pub fn autostart() -> bool {
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    (!off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))) || admin_task_exists()
+}
+pub fn set_autostart(on: bool, run_as_admin: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        if run_as_admin && is_admin() {
+            register_admin_task(&exe())
+        } else {
+            remove_admin_task();
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        }
     } else {
+        remove_admin_task();
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
     }
@@ -123,7 +244,9 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+        if is_admin() && admin_task_exists() {
+            let _ = register_admin_task(&to);
+        } else if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
             util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
         }
         let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
@@ -160,7 +283,7 @@ pub fn uninstall() -> Done {
             let _ = std::fs::remove_file(f);
         }
     }
-    set_autostart(false)?;
+    set_autostart(false, false)?;
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
@@ -379,5 +502,16 @@ mod tests {
         ] {
             assert_eq!(copy(own), None, "{own}");
         }
+    }
+    // FORK: Ensure Task Scheduler XML escapes paths/usernames and configures persistent elevation cleanly.
+    #[test]
+    fn admin_task_xml_escapes_and_sets_highest_available() {
+        let xml = task_xml(Path::new(r"C:\Apps & Tools\smooth.exe"), r"PC\A<B");
+        assert!(xml.contains(r"<Command>C:\Apps &amp; Tools\smooth.exe</Command>"));
+        assert!(xml.contains(r"<UserId>PC\A&lt;B</UserId>"));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
     }
 }

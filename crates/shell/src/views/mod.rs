@@ -7,6 +7,7 @@ pub mod menu;
 pub mod note;
 pub mod quick;
 pub mod settings;
+pub mod signs;
 pub mod start;
 pub mod switcher;
 pub mod update;
@@ -96,7 +97,9 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Desktops) => APPS,
-        What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
+        // FORK: Joined Apps pill also renders Status, so subscribe to Status topics for real-time updates.
+        What::Island(I::Apps) => APPS | ICONS | CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
+        What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory) => MEMORY,
         What::Island(I::Cpu) => CPU,
         What::Island(I::Gpu) => GPU,
@@ -189,7 +192,8 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
+        // FORK: Cross-fade when switching Start menu style, Grid/List view, or opening a subfolder.
+        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), format!("{:?}{:?}{:?}", st.cfg.search.start_menu_style, st.cfg.search.start_all_view, st.win11_folder)),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
@@ -350,5 +354,13 @@ mod tests {
         assert_eq!((change(&plain, &words), change(&words, &pill(&st, 1))), (Change::Content, Change::Content));
         st.track.as_mut().unwrap().position = 1.5;
         assert_eq!(change(&words, &pill(&st, 2)), Change::InPlace);
+    }
+
+    // FORK: Verify joined Apps pill repaints immediately on Wi-Fi, sound, battery, clock, weather, and privacy changes.
+    #[test]
+    fn joined_apps_subscribes_to_status_topics() {
+        let apps = topics(&What::Island(smooth_core::config::Island::Apps));
+        let status = topics(&What::Island(smooth_core::config::Island::Status));
+        assert_eq!(apps & status, status);
     }
 }

@@ -11,7 +11,8 @@ use smooth_platform::power::Mode;
 use smooth_platform::vpn;
 use std::rc::Rc;
 
-const W: f32 = 384.0;
+// FORK: Slightly wider Quick settings panel so "Power & battery" fits cleanly without truncation.
+const W: f32 = 412.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 /// Where Windows has its Bluetooth devices, and pairs new ones.
@@ -226,16 +227,20 @@ fn foot_height(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
-            let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            PAD * 2.0 + tiles_height(tiles(st, true).len(), WIDE) + sliders * 48.0 + small_height(st) + drives_height(st) + foot_height(st)
+            let qc = &st.cfg.quick;
+            let sliders = (qc.brightness && brightness(st, ctx).is_some()) as u8 as f32 + qc.volume as u8 as f32;
+            let small_h = if qc.volume || !st.mixer { small_height(st) } else { tiles_height(tiles(st, false).len(), SMALL) };
+            let tray_h = if qc.tray { foot_height(st) - 36.0 } else { 0.0 };
+            let foot_h = if qc.footer { 36.0 } else { 0.0 };
+            (PAD * 2.0 + tiles_height(tiles(st, true).len(), WIDE) + sliders * 48.0 + small_h + drives_height(st) + tray_h + foot_h).max(PAD * 2.0 + 48.0)
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Vpn => (PAD * 2.0 + 48.0 + (st.net.vpns.len() as f32 * 48.0).max(150.0) + 46.0).min(440.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => {
-            let above = if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 };
-            PAD * 2.0 + 48.0 + above + 28.0 + (st.plans.len() as f32 * 42.0).min(260.0) + 44.0
+            // FORK: Power & battery shows only Energy saver and More Power & Battery settings.
+            PAD * 2.0 + 48.0 + 28.0 + 86.0 + 36.0
         }
     };
     (W, h.min(ctx.h - 24.0))
@@ -310,7 +315,7 @@ fn wide(ui: &mut Ui, r: Rect, t: Tile, glyph: char, title: &str, sub: &str, on: 
     ui.p.icon(glyph, i, 16.0, if on { c.on_accent } else { c.text });
     a.cut_left(10.0);
     if let Some(m) = more {
-        let b = a.cut_right(22.0);
+        let b = a.cut_right(16.0);
         ui.p.icon(g::RIGHT, b, 11.0, c.dim);
         ui.spot(rect(b.x - 6.0, r.y, r.right() - b.x + 6.0, r.h), &pair(title, tr("more")), 17.0, m);
     }
@@ -469,6 +474,7 @@ fn level(ui: &mut Ui, r: Rect, v: f32, text: &str) {
 
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    let qc = &st.cfg.quick;
     let all = tiles(st, true);
     let mut area = a.cut_top(tiles_height(all.len(), WIDE));
     for row in all.chunks(WIDE.0) {
@@ -478,29 +484,36 @@ fn main(ui: &mut Ui, mut a: Rect) {
         }
         area.cut_top(8.0);
     }
-    if let Some(s) = brightness(st, ui.ctx) {
-        let r = a.cut_top(38.0);
-        ui.slider(r, s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
-        level(ui, r, s.level, &percent(s.level));
-        a.cut_top(10.0);
+    if qc.brightness {
+        if let Some(s) = brightness(st, ui.ctx) {
+            let r = a.cut_top(38.0);
+            ui.slider(r, s.level, Some(g::SUN), tr("Brightness"), Slide::Brightness(s.monitor));
+            level(ui, r, s.level, &percent(s.level));
+            a.cut_top(10.0);
+        }
     }
-    let mut volume = a.cut_top(38.0);
-    let button = volume.cut_right(38.0);
-    volume.cut_right(6.0);
-    let loud = if st.sound.muted { 0.0 } else { st.sound.volume };
-    ui.slider(volume, loud, Some(volume_glyph(st)), tr("Volume"), Slide::Volume).alt = Act::Open(What::Quick(Quick::Sound));
-    level(ui, volume, loud, &if st.sound.muted { tr("Muted").to_string() } else { percent(loud) });
-    a.cut_top(10.0);
-
     let label = tr("Volume mixer");
-    let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
-    toggle.role = Role::Toggle(st.mixer);
-    toggle.tip = Some(label.into());
+    if qc.volume {
+        let mut volume = a.cut_top(38.0);
+        let button = volume.cut_right(38.0);
+        volume.cut_right(6.0);
+        let loud = if st.sound.muted { 0.0 } else { st.sound.volume };
+        ui.slider(volume, loud, Some(volume_glyph(st)), tr("Volume"), Slide::Volume).alt = Act::Open(What::Quick(Quick::Sound));
+        level(ui, volume, loud, &if st.sound.muted { tr("Muted").to_string() } else { percent(loud) });
+        a.cut_top(10.0);
 
+        let toggle = ui.icon_button(button, if st.mixer { g::UP } else { g::DOWN }, label, Act::Mixer);
+        toggle.role = Role::Toggle(st.mixer);
+        toggle.tip = Some(label.into());
+    }
+
+    let tray_h = if qc.tray { foot_height(st) - 36.0 } else { 0.0 };
+    let foot_h = if qc.footer { 36.0 } else { 0.0 };
     // Use the tile area so the volume control and the tray stay under the pointer.
-    let all = small_height(st);
-    let mut area = a.cut_top(all.min((a.h - drives_height(st) - foot_height(st)).max(SMALL.1)));
-    if st.mixer {
+    let show_mixer = st.mixer && qc.volume;
+    let all = if show_mixer || !st.mixer { small_height(st) } else { tiles_height(tiles(st, false).len(), SMALL) };
+    let mut area = a.cut_top(all.min((a.h - drives_height(st) - tray_h - foot_h).max(SMALL.1)));
+    if show_mixer {
         ui.text(label, area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         area.cut_bottom(12.0);
         ui.out.body = Some((area, session_height(st)));
@@ -515,36 +528,40 @@ fn main(ui: &mut Ui, mut a: Rect) {
         drive(ui, a.cut_top(46.0), d);
         a.cut_top(8.0);
     }
-    let icons = tray(st);
-    if !icons.is_empty() {
-        let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
-        let label = tr("Pin icons");
-        let width = ui.p.measure(label, 13.0, 600) + 40.0;
-        ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
-        ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        tray_rows(ui, &mut a, &icons, TRAY_COLS);
-        a.cut_top(8.0);
+    if qc.tray {
+        let icons = tray(st);
+        if !icons.is_empty() {
+            let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
+            let label = tr("Pin icons");
+            let width = ui.p.measure(label, 13.0, 600) + 40.0;
+            ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
+            ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
+            tray_rows(ui, &mut a, &icons, TRAY_COLS);
+            a.cut_top(8.0);
+        }
     }
-    let mut foot = a.cut_top(36.0);
-    ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
-    ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
-    if let Some(b) = &st.battery {
-        ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, battery_color(b, &c, c.text));
-        foot.cut_left(6.0);
-        let left = b.minutes.map(|m| format!(" · {}", smooth_core::i18n::span(m as i64 * 60))).unwrap_or_default();
-        let text = smooth_core::i18n::percent(b.percent) + &left;
-        let w = ui.p.measure(&text, 12.5, 400) + 2.0;
-        ui.text(&text, foot.cut_left(w), 12.5, 400, c.dim);
-        foot.cut_left(14.0);
-    }
-    if let Some(m) = st.in_use.microphone.first() {
-        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
-        foot.cut_left(6.0);
-        let name = st.app_name(m);
-        let whole = tr("{} is listening").replace("{}", &name);
-        // Next to the battery there is often only room for the name.
-        ui.text(if ui.p.measure(&whole, 12.5, 400) <= foot.w { &whole } else { &name }, foot, 12.5, 400, c.dim);
+    if qc.footer {
+        let mut foot = a.cut_top(36.0);
+        ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
+        ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+        ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
+        if let Some(b) = &st.battery {
+            ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, battery_color(b, &c, c.text));
+            foot.cut_left(6.0);
+            let left = b.minutes.map(|m| format!(" · {}", smooth_core::i18n::span(m as i64 * 60))).unwrap_or_default();
+            let text = smooth_core::i18n::percent(b.percent) + &left;
+            let w = ui.p.measure(&text, 12.5, 400) + 2.0;
+            ui.text(&text, foot.cut_left(w), 12.5, 400, c.dim);
+            foot.cut_left(14.0);
+        }
+        if let Some(m) = st.in_use.microphone.first() {
+            ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
+            foot.cut_left(6.0);
+            let name = st.app_name(m);
+            let whole = tr("{} is listening").replace("{}", &name);
+            // Next to the battery there is often only room for the name.
+            ui.text(if ui.p.measure(&whole, 12.5, 400) <= foot.w { &whole } else { &name }, foot, 12.5, 400, c.dim);
+        }
     }
 }
 
@@ -670,29 +687,26 @@ fn bluetooth(ui: &mut Ui, mut a: Rect) {
 
 fn power(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    head(ui, &mut a, tr("Power"), None);
-    if let Some(b) = &st.battery {
-        let mut r = a.cut_top(64.0);
-        a.cut_top(12.0);
-        ui.card(r);
-        r = r.inset(16.0, 0.0);
-        let ring = r.cut_left(44.0);
-        let col = battery_color(b, &c, c.good);
-        ui.p.ring(ring.cx(), ring.cy(), 18.0, 4.5, b.percent as f32 / 100.0, col, c.track);
-        r.cut_left(12.0);
-        ui.text(&smooth_core::i18n::percent(b.percent), rect(r.x, r.cy() - 21.0, r.w, 22.0), 17.0, 600, c.text);
-        ui.text(&battery(b), rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
-    }
-    if let Some(m) = st.mode {
-        ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
-        ui.segments(a.cut_top(40.0), &items);
-        a.cut_top(12.0);
-    }
-    ui.text(tr("Plan"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-    ui.button(a.cut_bottom(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
-    a.cut_bottom(8.0);
-    ui.out.body = Some((a, st.plans.len() as f32 * 42.0));
+    // FORK: Power & battery subpage with instant Windows Energy saver toggle matching Win11 layout.
+    head(ui, &mut a, tr("Power & battery"), None);
+    ui.text(tr("Energy saver"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    let saver = st.energy_saver || st.battery.is_some_and(|b| b.saver);
+    let card = a.cut_top(74.0);
+    a.cut_top(12.0);
+    ui.card(card);
+    ui.toggle(card, 14.0, 14.0, saver, tr("Energy saver"), Act::EnergySaver(!saver));
+    let mut row = card.inset(14.0, 0.0);
+    ui.p.icon(g::LEAF, row.cut_left(26.0), 18.0, if saver { c.accent } else { c.text });
+    row.cut_left(10.0);
+    let state_lbl = if saver { tr("On") } else { tr("Off") };
+    let sw = row.cut_right(52.0);
+    let lbl_r = row.cut_right(ui.p.measure(state_lbl, 12.5, 400) + 10.0);
+    let _ = sw;
+    ui.right(state_lbl, rect(lbl_r.x, lbl_r.y, lbl_r.w, lbl_r.h), 12.5, 400, c.dim);
+    row.cut_right(6.0);
+    ui.text(tr("Energy saver"), rect(row.x, row.y + 11.0, row.w, 19.0), 13.5, 600, c.text);
+    ui.para(tr("Reduce energy consumption and increase battery life"), rect(row.x, row.y + 32.0, row.w, 34.0), 11.5, c.dim);
+    ui.button(a.cut_top(36.0), None, tr("More Power & Battery settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
@@ -994,5 +1008,25 @@ mod tests {
         let (area, whole) = out.body.unwrap();
         let list = easel.draw(&st, ctx, (area.w, whole), |ui| body(ui, Quick::Main));
         assert!(area.h < whole && list.spots.last().unwrap().r.bottom() == whole);
+    }
+
+    // FORK: Verify customized Quick settings height shrinks cleanly and never underflows when empty.
+    #[test]
+    fn custom_quick_layout_resizes_cleanly() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let full = size(&st, ctx, Quick::Main);
+        st.cfg.quick.tiles.truncate(4);
+        let fewer_tiles = size(&st, ctx, Quick::Main);
+        assert!(fewer_tiles.1 < full.1);
+        st.cfg.quick.tiles.clear();
+        st.cfg.quick.brightness = false;
+        st.cfg.quick.volume = false;
+        st.cfg.quick.tray = false;
+        st.cfg.quick.footer = false;
+        let empty = size(&st, ctx, Quick::Main);
+        assert_eq!(empty.0, W);
+        assert_eq!(empty.1, PAD * 2.0 + 48.0);
     }
 }

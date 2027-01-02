@@ -1,0 +1,179 @@
+# FORK: Every 6 hours (or manually), detects new fursonek/smooth release tags,
+# rebases fork commits onto the new tag, builds smooth.exe, and publishes a release.
+name: auto-release
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      publish_current:
+        description: "Build and publish a release for the current Cargo.toml version even if the tag already exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      has_update: ${{ steps.rebase.outputs.has_update }}
+      new_tag: ${{ steps.check.outputs.tag }}
+      release_title: ${{ steps.check.outputs.title }}
+      upstream_url: ${{ steps.check.outputs.url }}
+      build_ref: ${{ steps.rebase.outputs.build_ref }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check latest upstream release tag
+        id: check
+        run: |
+          JSON=$(gh api repos/fursonek/smooth/releases/latest)
+          TAG=$(echo "$JSON" | jq -r '.tag_name // empty')
+          TITLE=$(echo "$JSON" | jq -r '.name // .tag_name // empty')
+          URL=$(echo "$JSON" | jq -r '.html_url // empty')
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not determine latest upstream release tag."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ inputs.publish_current }}" = "true" ]; then
+            echo "Manual publish_current requested for ${TAG}."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "force=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Upstream tag ${TAG} already exists in ${{ github.repository }}. Nothing to do."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "force=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New upstream release detected: ${TAG} (${TITLE})"
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "force=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rebase fork commits onto new upstream release
+        id: rebase
+        if: steps.check.outputs.needed == 'true' || steps.check.outputs.force == 'true'
+        env:
+          UPSTREAM_TAG: ${{ steps.check.outputs.tag }}
+          FORCE_PUBLISH: ${{ steps.check.outputs.force }}
+        run: |
+          if [ "$FORCE_PUBLISH" = "true" ]; then
+            echo "has_update=true" >> "$GITHUB_OUTPUT"
+            echo "build_ref=main" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/fursonek/smooth.git
+          # Keep upstream tags in a separate ref namespace so fork tags never collide.
+          git fetch upstream "+refs/tags/v*:refs/upstream-tags/v*"
+
+          TARGET_REF="refs/upstream-tags/${UPSTREAM_TAG}"
+          if ! git rev-parse --verify "$TARGET_REF" >/dev/null 2>&1; then
+            echo "::error::Upstream tag ref ${TARGET_REF} not found after fetch."
+            exit 1
+          fi
+
+          BASE=$(git merge-base HEAD "$TARGET_REF")
+          echo "Rebasing fork commits (${BASE}..HEAD) onto ${UPSTREAM_TAG}:"
+          git log --oneline "${BASE}..HEAD" || true
+
+          if git rebase --onto "$TARGET_REF" "$BASE" HEAD; then
+            git push --force-with-lease origin HEAD:main
+            git tag -f "$UPSTREAM_TAG" HEAD
+            git push origin "refs/tags/${UPSTREAM_TAG}"
+            echo "has_update=true" >> "$GITHUB_OUTPUT"
+            echo "build_ref=${UPSTREAM_TAG}" >> "$GITHUB_OUTPUT"
+          else
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            git rebase --abort
+            ISSUE_TITLE="Upstream sync conflict on ${UPSTREAM_TAG}"
+            EXISTING=$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number --jq '.[0].number' || true)
+            if [ -z "$EXISTING" ]; then
+              BODY=$(printf "Automatic rebase of fork commits onto \`fursonek/smooth\` \`%s\` failed with conflicts in:\n\n\`\`\`\n%s\n\`\`\`\n\nResolve locally:\n\`\`\`sh\ngit fetch upstream \"+refs/tags/v*:refs/upstream-tags/v*\"\ngit rebase --onto refs/upstream-tags/%s \$(git merge-base HEAD refs/upstream-tags/%s) main\n\`\`\`" "$UPSTREAM_TAG" "$CONFLICTS" "$UPSTREAM_TAG" "$UPSTREAM_TAG")
+              gh issue create --title "$ISSUE_TITLE" --body "$BODY" || echo "::warning::Could not open conflict issue (enable GitHub Issues in repo settings to receive conflict alerts)."
+            fi
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Rebase conflict on ${UPSTREAM_TAG} in: ${CONFLICTS}"
+            exit 1
+          fi
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.has_update == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.sync.outputs.new_tag }}
+      TITLE: ${{ needs.sync.outputs.release_title }}
+      UPSTREAM_URL: ${{ needs.sync.outputs.upstream_url }}
+      # Point the built-in updater to this fork's GitHub Releases.
+      SMOOTH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.build_ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p smooth-shell
+
+      - name: Verify built binary version
+        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.sync.outputs.new_tag }}
+        run: |
+          $ver = $env:VERSION -replace '^v', ''
+          if (-not $ver) {
+            $ver = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          }
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $default = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $default) {
+              $iscc = $default
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+              if (-not $iscc) { $iscc = $default }
+            }
+          }
+          Write-Host "Building packaging/dist/smooth-setup.exe for version $ver using $iscc"
+          & $iscc "/DAppVersion=$ver" "packaging/smooth.iss"
+          if (-not (Test-Path "packaging/dist/smooth-setup.exe")) {
+            throw "Installer packaging/dist/smooth-setup.exe was not produced."
+          }
+
+      - name: Publish GitHub Release
+        run: |
+          printf "Fork build of [%s](%s) with custom bar and Start menu toggles.\n\n### Assets\n- \`smooth.exe\` — standalone portable binary (used by the built-in updater)\n- \`smooth-setup.exe\` — Windows installer (per-user, no admin prompt)\n\nSee upstream release notes: %s\n" "$TITLE" "$UPSTREAM_URL" "$UPSTREAM_URL" > notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" target/release/smooth.exe packaging/dist/smooth-setup.exe --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file notes.md
+          else
+            gh release create "$TAG" target/release/smooth.exe packaging/dist/smooth-setup.exe --target "${{ needs.sync.outputs.build_ref }}" --title "$TITLE" --notes-file notes.md
+          fi

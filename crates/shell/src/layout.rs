@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 /// How far panels stay from the edges of the screen at least.
-const MARGIN: f32 = 8.0;
+pub const MARGIN: f32 = 8.0;
 /// How far the windows stay from the bar. One that is right at the edge of the screen touches them too.
 fn air(st: &State) -> f32 {
     st.cfg.bar.distance.min(4.0)
@@ -50,20 +50,28 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         Island::Pill if edge.upright() => bar::pill_slot(st, sh),
         _ => edge.turn(bar::size(st, sh, ctx, i)).0,
     };
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { long(*ctx, *i) } }).collect();
+    // FORK: When show_center_pill is false, omit Pill unless the standalone volume pill is active, and join Status into Apps.
+    let hide_pill = !bar.show_center_pill && !bar::volume_pill_active(st);
+    let joined = bar::joined(st) && !edge.upright();
+    let mut items: Vec<_> = order
+        .iter()
+        .filter(|i| (!hide_pill || **i != Island::Pill) && (!joined || **i != Island::Status))
+        .map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { long(*ctx, *i) } })
+        .collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // A panel that grows out of the pill brings it back while it is open.
-    if (st.pill_away(ctx.monitor) && grown.is_none_or(|g| g.0 != Island::Pill)) || tells_beside(st, ctx.monitor) {
+    if (!hide_pill && st.pill_away(ctx.monitor) && grown.is_none_or(|g| g.0 != Island::Pill)) || tells_beside(st, ctx.monitor) {
         items.retain(|i| i.kind != Island::Pill);
     }
+    let joined_extra = if joined { bar::size(st, sh, *ctx, Island::Status).0 + 1.0 } else { 0.0 };
     // The apps take what the others leave.
     let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
     let owner = grown.map(|(i, _)| i);
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
-        let (least, room) = (10.0 + always, width - margin * 2.0 - others - titles);
+        let (least, room) = (bar::apps_least(st) + always - bar::SLOT, width - margin * 2.0 - others - titles - joined_extra);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
@@ -78,6 +86,17 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = long(*ctx, Island::Apps);
     }
+    // FORK: Without the center pill, keep Apps before Status (temporary volume pill sits between them).
+    if !bar.show_center_pill && !edge.upright() {
+        if let Some(pos) = items.iter().position(|i| i.kind == Island::Apps) {
+            let apps = items.remove(pos);
+            items.insert(0, apps);
+        }
+        if let Some(pos) = items.iter().position(|i| i.kind == Island::Status) {
+            let status = items.remove(pos);
+            items.push(status);
+        }
+    }
     let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| bar.zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
     let mut placed = rows([&left, &middle, &right], width, GAP, margin);
     if let Some((i, s)) = grown {
@@ -85,6 +104,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let hold = match bar.zone(i) {
             Some(Zone::Left) => 0.0,
             Some(Zone::Right) => 1.0,
+            _ if !bar.show_center_pill => {
+                let idx = items.iter().position(|o| o.kind == i).unwrap_or(0);
+                let center = items.len().saturating_sub(1) as f32 / 2.0;
+                match (idx as f32).total_cmp(&center) {
+                    Ordering::Less => 1.0,
+                    Ordering::Equal => 0.5,
+                    Ordering::Greater => 0.0,
+                }
+            }
             _ if bar.zone(Island::Pill) != Some(Zone::Middle) => 0.5,
             _ => match at(i).cmp(&at(Island::Pill)) {
                 Ordering::Less => 1.0,
@@ -95,14 +123,17 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         placed = grow(&placed, i, s.0, hold, width, GAP, margin);
     }
     let place = |p: Placed<Island>| {
-        let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
+        // FORK: Match standalone volume pill height to normal islands (H) when center pill is disabled.
+        let rest = if p.kind == Island::Pill && !bar::volume_pill_active(st) { bar::PILL_H } else { bar::H };
         let deep = match grown {
             Some((i, s)) if i == p.kind => s.1,
             _ if p.kind == Island::Pill && !edge.upright() => bar::pill_height(st, ctx.monitor),
             _ => rest,
         };
+        // FORK: Apply user vertical offset (+ moves higher, - moves lower) on horizontal edges.
+        let bar_off = if edge.upright() { 0.0 } else { st.cfg.look.panel_offset as f32 * if edge == Edge::Bottom { 1.0 } else { -1.0 } };
         // Panels grow away from the edge.
-        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (bar::PILL_H - rest) / 2.0, deep }))
+        (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + bar_off + (bar::PILL_H - rest) / 2.0, deep }))
     };
     let mut out: Vec<_> = placed.into_iter().map(place).collect();
     if edge.upright() && !st.pill_away(ctx.monitor) {
@@ -219,14 +250,17 @@ fn popover_at(st: &State, ctx: Ctx, from: (f32, f32), size: (f32, f32)) -> Rect 
     let len = len.min((width - 2.0 * MARGIN).max(1.0));
     let deep = deep.min((height - inset - MARGIN).max(1.0));
     let at = (edge.turn(from).0 - len / 2.0).clamp(MARGIN, (width - len - MARGIN).max(MARGIN));
-    edge.place((ctx.w, ctx.h), Seat { at, len, off: inset, deep })
+    // FORK: Keep popovers aligned with the user's vertical panel offset on horizontal edges.
+    let off = if edge.upright() { 0.0 } else { st.cfg.look.panel_offset as f32 * if edge == Edge::Bottom { 1.0 } else { -1.0 } };
+    edge.place((ctx.w, ctx.h), Seat { at, len, off: (inset + off).clamp(MARGIN, (height - deep - MARGIN).max(MARGIN)), deep })
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
     let (from, (len, deep)) = (edge.seat(screen, from), edge.turn(s));
-    let off = from.far().max(st.cfg.bar.distance + bar::PILL_H - 3.0) + gap;
+    let bar_off = if edge.upright() { 0.0 } else { st.cfg.look.panel_offset as f32 * if edge == Edge::Bottom { 1.0 } else { -1.0 } };
+    let off = from.far().max(st.cfg.bar.distance + bar::PILL_H - 3.0 + bar_off) + gap;
     within(ctx, edge.place(screen, Seat { at: from.middle() - len / 2.0, len, off, deep }))
 }
 /// A menu at a point: beside the pointer, where one reads on, or next to the bar, never off the screen.
@@ -271,7 +305,10 @@ mod tests {
     use smooth_platform::stats::{Disk, Stats};
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
-        (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
+        let mut st = State::new(Default::default(), look);
+        // Upstream layout tests assume the center pill is visible unless a test opts out.
+        st.cfg.bar.show_center_pill = true;
+        (Ctx { apps: 0, monitor: 0, w, h }, st)
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -409,7 +446,8 @@ mod tests {
         let sh = shared();
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {
             for grown in [None, Some((Island::Pill, (456.0, 700.0))), Some((Island::Status, (384.0, 500.0)))] {
-                let (mut ctx, st) = screen(w, h);
+                let (mut ctx, mut st) = screen(w, h);
+                st.cfg.bar.show_center_pill = true;
                 let v = islands(&st, &sh, &mut ctx, grown);
                 assert!(v.iter().any(|i| i.0 == Island::Pill));
                 if let Some((i, s)) = grown {
@@ -461,6 +499,8 @@ mod tests {
     fn the_button_for_the_desktop_goes_to_the_corner() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1536.4, 864.0);
+        // FORK: Test upstream Show Desktop corner layout with center pill enabled.
+        st.cfg.bar.show_center_pill = true;
         let before = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.put(Island::ShowDesktop, Some(Zone::Right));
         let mut after = islands(&st, &sh, &mut ctx, None);
@@ -549,6 +589,7 @@ mod tests {
     fn a_full_bar_gives_up_widgets_before_apps() {
         let sh = shared();
         let mut st = screen(0.0, 0.0).1;
+        st.cfg.bar.show_center_pill = true;
         st.cfg.bar.order = Island::ALL.to_vec();
         for (edge, w) in Edge::ALL.iter().flat_map(|e| [1920.0, 1366.0, 1080.0, 800.0].map(|w| (*e, w))) {
             st.cfg.bar.edge = edge;
@@ -773,5 +814,90 @@ mod tests {
                 assert!(sink(&st) >= 0.0, "it never leaves the edge");
             }
         }
+    }
+    // FORK: Verify show_center_pill = false puts Apps left and Status right, centred together, without shifting neighbour on grow.
+    #[test]
+    fn hidden_center_pill_keeps_islands_centred_together() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.show_center_pill = false;
+        let rest = islands(&st, &sh, &mut ctx, None);
+        assert!(!rest.iter().any(|(i, _)| *i == Island::Pill));
+        assert_eq!(rest.len(), 1);
+        let (kind, joined_r) = rest[0];
+        assert_eq!(kind, Island::Apps);
+        assert!((joined_r.x - (1920.0 - joined_r.right())).abs() <= 1.0, "joined pill stays centred");
+        let status_w = bar::size(&st, &sh, ctx, Island::Status).0;
+        assert!(joined_r.w > status_w + bar::SLOT, "joined pill includes Apps + divider + Status");
+
+        // Restoring show_center_pill brings back upstream three-island centred layout and order.
+        st.cfg.bar.show_center_pill = true;
+        let restored = islands(&st, &sh, &mut ctx, None);
+        assert!(restored.iter().any(|(i, _)| *i == Island::Pill));
+        assert_eq!(restored.first().unwrap().0, Island::Status);
+        assert_eq!(restored.last().unwrap().0, Island::Apps);
+        assert!((restored.first().unwrap().1.x - (1920.0 - restored.last().unwrap().1.right())).abs() <= 1.0);
+    }
+    // FORK: Verify the buttons beside Start take a place each, and give it back.
+    #[test]
+    fn buttons_beside_start_take_a_place_each() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let wide = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).into_iter().find(|(i, _)| *i == Island::Apps).unwrap().1.w;
+        let without = wide(&st, &mut ctx);
+        st.cfg.bar.search_icon = true;
+        assert_eq!(wide(&st, &mut ctx), without + bar::SLOT);
+        st.cfg.bar.task_view_icon = true;
+        assert_eq!(wide(&st, &mut ctx), without + bar::SLOT * 2.0);
+        assert_eq!(bar::apps_least(&st), 10.0 + bar::SLOT * 3.0);
+        st.cfg.bar.search_icon = false;
+        assert_eq!(wide(&st, &mut ctx), without + bar::SLOT);
+    }
+    // FORK: Verify standalone volume pill appears between Apps and Status at height H only when center pill is off.
+    #[test]
+    fn volume_pill_matches_island_height_only_when_center_pill_disabled() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        st.cfg.bar.show_center_pill = false;
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        assert!(bar::volume_pill_active(&st));
+        let with_vol = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(with_vol.iter().map(|(i, _)| *i).collect::<Vec<_>>(), vec![Island::Apps, Island::Pill, Island::Status]);
+        assert_eq!(with_vol[1].1.h, bar::H);
+        assert_eq!(with_vol[1].1.y, with_vol[0].1.y);
+        assert_eq!(with_vol[1].1.y, with_vol[2].1.y);
+
+        // When show_center_pill is enabled, the standalone volume pill stays inactive and upstream PILL_H is kept.
+        st.cfg.bar.show_center_pill = true;
+        assert!(!bar::volume_pill_active(&st));
+        let upstream = islands(&st, &sh, &mut ctx, None);
+        let pill = upstream.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+        assert_eq!(pill.h, bar::PILL_H);
+    }
+
+    // FORK: Verify vertical offset moves islands and popovers higher (+) and lower (-).
+    #[test]
+    fn panel_offset_shifts_islands_and_popovers_vertically() {
+        let sh = shared();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let mut ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        let base = islands(&st, &sh, &mut ctx, None);
+        let base_y = base.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.y;
+        let base_pop = popover(&st, ctx, base[0].1, (300.0, 200.0)).y;
+
+        st.cfg.look.panel_offset = 12;
+        let up = islands(&st, &sh, &mut ctx, None);
+        let up_y = up.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.y;
+        assert_eq!(up_y, base_y - 12.0);
+        assert_eq!(popover(&st, ctx, up[0].1, (300.0, 200.0)).y, base_pop - 12.0);
+
+        st.cfg.look.panel_offset = -6;
+        let down = islands(&st, &sh, &mut ctx, None);
+        let down_y = down.iter().find(|(i, _)| *i == Island::Apps).unwrap().1.y;
+        assert_eq!(down_y, base_y + 6.0);
+        assert_eq!(popover(&st, ctx, down[0].1, (300.0, 200.0)).y, base_pop + 6.0);
     }
 }
