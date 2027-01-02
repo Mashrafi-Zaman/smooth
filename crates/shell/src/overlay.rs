@@ -1011,7 +1011,8 @@ impl Overlay {
     /// After the screen was off: nothing may be left halfway.
     pub fn settle(&self) {
         for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
-            let _ = s.glass.settle().and_then(|()| s.page.settle(self.scale));
+            // FORK: Settle each surface at its own scale (bar_scale for bar islands, scale for panels/menus).
+            let _ = s.glass.settle().and_then(|()| s.page.settle(s.scale));
         }
         for (_, c) in &self.carriers {
             let _ = c.settle();
@@ -1294,7 +1295,9 @@ impl Overlay {
             let _ = if on {
                 let after = if sync { Duration::ZERO } else { motion.wave(f - first) };
                 if i == Island::Apps && !sync {
-                    let _ = s.page.emerge(&cx, x - place.at, after);
+                    // FORK: Pass the bar island's own scale and local pointer offset when bar.size differs from general.size.
+                    let scx = Cx { scale: s.scale, ctx: if matches!(s.what, What::Island(_)) { self.bar_ctx } else { self.ctx }, ..cx };
+                    let _ = s.page.emerge(&scx, (x - place.at) * (self.scale / s.scale), after);
                 }
                 // What grows from less swings further, so the place of the pointer stands out.
                 c.enter(self.away(st, s.rect, pull, 0.66 - 0.36 * near), motion.emerge(near), after, motion.content_out())
