@@ -1152,7 +1152,9 @@ pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
 // FORK: The buttons beside Start that are switched on.
 fn beside_start(st: &State) -> impl Iterator<Item = (bool, &'static str, &'static str, Drawn, Act)> {
     let b = &st.cfg.bar;
-    [(b.search_icon, "search:", "Search", Drawn::Search, Act::WindowsSearch), (b.task_view_icon, "tasks:", "Task View", Drawn::TaskView, Act::TaskView)].into_iter().filter(|x| x.0)
+    // FORK: Match Search and Task View button style to StartButton::Squares when selected.
+    let sq = b.start_button == StartButton::Squares;
+    [(b.search_icon, "search:", "Search", Drawn::Search(sq), Act::WindowsSearch), (b.task_view_icon, "tasks:", "Task View", Drawn::TaskView(sq), Act::TaskView)].into_iter().filter(|x| x.0)
 }
 /// What the Apps island takes before the first app.
 pub fn apps_least(st: &State) -> f32 {

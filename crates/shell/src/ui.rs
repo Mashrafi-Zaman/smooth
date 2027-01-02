@@ -209,9 +209,9 @@ pub enum Drawn {
     Mark,
     /// The same as four plain squares.
     Squares,
-    // FORK: The buttons beside Start.
-    Search,
-    TaskView,
+    // FORK: The buttons beside Start; bool is true when matching StartButton::Squares.
+    Search(bool),
+    TaskView(bool),
 }
 impl Drawn {
     /// Whether it is the sign of Start, which turns while that is open.
@@ -226,7 +226,8 @@ impl PartialEq for Drawn {
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Label(a, aw, ac), Drawn::Label(b, bw, bc)) => a == b && aw == bw && ac == bc,
-            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) | (Drawn::Search, Drawn::Search) | (Drawn::TaskView, Drawn::TaskView) => true,
+            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
+            (Drawn::Search(a), Drawn::Search(b)) | (Drawn::TaskView(a), Drawn::TaskView(b)) => a == b,
             _ => false,
         }
     }
@@ -623,8 +624,8 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Label(text, weight, color) => p.text(text, r, Ui::style(12.5, *weight, *color, Align::Left)),
-        Drawn::Search => search_sign(p, c, r),
-        Drawn::TaskView => task_view_sign(p, c, r),
+        Drawn::Search(squares) => search_sign(p, c, r, *squares),
+        Drawn::TaskView(squares) => task_view_sign(p, c, r, *squares),
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -645,8 +646,18 @@ fn start_look(c: &Palette, r: Rect) -> (Color, Color, Rect) {
     let side = (r.h * 0.285 + 1.0) * 2.0;
     (c.accent, c.accent.mix(c.text, 0.55), r.center(side, side))
 }
-fn search_sign(p: &Painter, c: &Palette, r: Rect) {
+fn search_sign(p: &Painter, c: &Palette, r: Rect, squares: bool) {
     let (strong, soft, a) = start_look(c, r);
+    if squares {
+        // FORK: Match StartButton::Squares with a crisp monochrome hollow magnifying glass.
+        let (s, line) = (a.w, a.w * 0.145);
+        let radius = s * 0.39;
+        let (x, y) = (a.x + radius, a.y + radius);
+        let to = s - line * 0.5;
+        p.line(&[(x + radius * 0.65, y + radius * 0.65), (a.x + to, a.y + to)], line * 1.1, c.text);
+        p.stroke(rect(a.x, a.y, radius * 2.0, radius * 2.0), radius, line, c.text);
+        return;
+    }
     let (s, line) = (a.w, a.w * 0.17);
     let radius = s * 0.4;
     let (x, y) = (a.x + radius, a.y + radius);
@@ -657,10 +668,17 @@ fn search_sign(p: &Painter, c: &Palette, r: Rect) {
     p.circle(x, y, radius - line * 0.85, soft);
 }
 /// A window before another, which is cut out around it.
-fn task_view_sign(p: &Painter, c: &Palette, r: Rect) {
+fn task_view_sign(p: &Painter, c: &Palette, r: Rect, squares: bool) {
     const BEHIND: &str = "M20,0L44,0C55.05,0 64,8.95 64,20L64,24.1L53.03,24.1C37.05,24.1 24.1,37.05 24.1,53.03L24.1,64L20,64C8.95,64 0,55.05 0,44L0,20C0,8.95 8.95,0 20,0Z";
+    const BEHIND_SQUARE: &str = "M0,0L64,0L64,24L24,24L24,64L0,64Z";
     let (strong, soft, a) = start_look(c, r);
     let k = a.w / 100.0;
+    if squares {
+        // FORK: Match StartButton::Squares with crisp monochrome sharp-cornered overlapping squares.
+        p.outline(BEHIND_SQUARE, (a.x, a.y), (k, k), c.text);
+        p.fill(rect(a.x + 36.0 * k, a.y + 36.0 * k, 64.0 * k, 64.0 * k), 0.0, c.text);
+        return;
+    }
     p.outline(BEHIND, (a.x, a.y), (k, k), strong);
     p.fill(rect(a.x + 36.0 * k, a.y + 36.0 * k, 64.0 * k, 64.0 * k), 20.0 * k, soft);
 }
