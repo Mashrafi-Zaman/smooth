@@ -2477,6 +2477,7 @@ mod tests {
     fn a_button_in_what_opened_by_pointing_leaves_it_open() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.cfg.bar.show_center_pill = true;
         let own = |st: &State| crate::overlay::grows_from(st, &What::Shot);
         assert!(inside(Slot::Bar(Island::Pill), own(&st)), "the card has grown out of the pill");
         assert!(!inside(Slot::Bar(Island::Status), own(&st)));
@@ -2519,6 +2520,7 @@ mod tests {
     fn a_dragged_file_brings_one_window_forward_or_offers_all() {
         let look = util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.cfg.bar.show_center_pill = true;
         (st.main, st.bars) = (1, vec![1, 2]);
         let (bar, app) = (Slot::Bar(Island::Apps), Act::App("a".into()));
         assert_eq!(reach(&st, 1, bar, &app), None, "nothing is started");

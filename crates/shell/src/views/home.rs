@@ -831,6 +831,7 @@ mod tests {
     #[test]
     fn the_list_grows_with_what_waits_in_it() {
         let mut st = state();
+        st.cfg.bar.distance = 8.0;
         (st.cfg.home.timer, st.cfg.home.stash, st.cfg.home.todo, st.cfg.home.agenda) = (true, true, true, true);
         let list = |st: &State, h: f32| parts(st, screen(h)).list.unwrap();
         let few = size(&st, screen(1080.0)).1;
@@ -880,6 +881,7 @@ mod tests {
     fn a_new_event_can_be_typed_on_a_low_screen() {
         let easel = Easel::new();
         let mut st = state();
+        st.cfg.bar.distance = 8.0;
         (st.cfg.home.timer, st.cfg.home.stash, st.cfg.home.todo, st.cfg.home.agenda) = (true, true, true, true);
         // Six weeks, and more on that day than is ever shown.
         st.day = smooth_core::date::Date::new(2026, 8, 14);

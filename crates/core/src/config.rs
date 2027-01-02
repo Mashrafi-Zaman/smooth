@@ -1859,8 +1859,9 @@ mod tests {
     #[test]
     fn arranging_a_layout_keeps_hidden_islands_hidden() {
         use Island::*;
-        // Default bar has ShowDesktop, Tray, and extra widgets hidden: Middle -> Windows -> Middle keeps them hidden.
-        let mut b = Bar::default();
+        // Upstream default bar has ShowDesktop, Tray, and extra widgets hidden: Middle -> Windows -> Middle keeps them hidden.
+        let upstream = || Bar { order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai], ..Default::default() };
+        let mut b = upstream();
         b.arrange(Layout::Windows);
         assert_eq!(b.layout(), Some(Layout::Windows));
         assert_eq!((&b.left[..], &b.order[..], &b.right[..]), (&[Apps][..], &[Pill][..], &[Disk, Memory, Cpu, Ai, Status][..]));
@@ -1879,7 +1880,7 @@ mod tests {
 
         // Hiding Apps, Pill, Status, Tray, ShowDesktop, or widgets keeps them hidden and preserves layout classification.
         for hidden in [Apps, Pill, Status] {
-            let mut b = Bar::default();
+            let mut b = upstream();
             b.put(hidden, None);
             assert_eq!(b.layout(), Some(Layout::Middle), "{hidden:?}");
             b.arrange(Layout::Windows);
