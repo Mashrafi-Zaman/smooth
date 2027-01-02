@@ -37,8 +37,7 @@ fn tab(st: &State) -> Option<Tab> {
 }
 fn weeks(st: &State) -> usize {
     if !st.month {
-        // FORK: When the day's agenda and add field are hidden, show 2 more rows of dates (3 weeks total).
-        return if st.cfg.home.agenda { 1 } else { 3 };
+        return 1;
     }
     let (first, len) = st.month_of(st.day);
     let start = first.week_start(st.first_day());
@@ -67,7 +66,8 @@ impl Parts {
             y += 36.0 + 10.0 + list + 10.0;
         }
         if st.cfg.home.calendar {
-            let (agenda, bottom) = if st.cfg.home.agenda { (8.0 + self.events as f32 * EVENT + 8.0 + 40.0, PAD - 4.0) } else { (0.0, PAD - 3.0) };
+            // FORK: Omit agenda space when home.agenda is off; use full PAD bottom so the row is never clamped.
+            let (agenda, bottom) = if st.cfg.home.agenda { (8.0 + self.events as f32 * EVENT + 8.0 + 40.0, PAD - 4.0) } else { (0.0, PAD) };
             y += 34.0 + 22.0 + weeks as f32 * 40.0 + agenda + bottom;
         }
         y
@@ -88,12 +88,15 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
         }
     }
     let weeks = weeks(st);
+    // FORK: When the agenda and add field are hidden, give their space (minus the 4px bottom padding increase) to the list above so panel height stays unchanged.
+    let freed = if h.calendar && !h.agenda { 8.0 + EVENT + 8.0 + 40.0 - 4.0 } else { 0.0 };
     let more = ((room - p.height(st, weeks)) / EVENT).max(0.0) as usize;
-    p.events = if st.cfg.home.agenda { st.agenda(st.day).len().min(EVENTS).min(1 + more).max(1) } else { 0 };
+    p.events = if h.agenda { st.agenda(st.day).len().min(EVENTS).min(1 + more).max(1) } else { 0 };
     let most = SHORT + room - p.height(st, weeks);
     // A longer list leaves the bar free, and a little air above the panel.
-    let roomy = needs(st).min(LIST_MOST).min(most - crate::layout::strip(st) - 16.0);
-    p.list = p.list.map(|_| most.min(LIST).max(roomy).max(SHORT));
+    let base = LIST + freed;
+    let roomy = (needs(st) + freed).min(LIST_MOST + freed).min(most - crate::layout::strip(st) - 16.0);
+    p.list = p.list.map(|_| most.min(base).max(roomy).max(SHORT));
     p
 }
 /// How tall the list has to be for all that waits there. The same for every tab, so that they stay where they are when
@@ -245,7 +248,7 @@ const WEEKS: usize = 6;
 fn month_events(st: &State, ctx: Ctx) -> (usize, f32) {
     // FORK: Omit agenda space in standalone calendar popover when home.agenda is disabled.
     if !st.cfg.home.agenda {
-        return (0, PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + PAD - 3.0);
+        return (0, PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + PAD);
     }
     let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
     let most = ((crate::layout::room(st, ctx) - rest) / EVENT).max(1.0) as usize;
@@ -685,7 +688,7 @@ fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
             spot.detail = detail;
         }
     }
-    // FORK: Stop here when home.agenda is off, leaving the 2 extra date rows (3 total) in place of the agenda and input.
+    // FORK: Stop here when home.agenda is off; the 1-row calendar stays anchored at the bottom.
     if !st.cfg.home.agenda {
         return;
     }
@@ -934,26 +937,53 @@ mod tests {
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::NotesClear)), "Clear all must appear in sole Notifications bar");
     }
 
-    // FORK: Verify disabling home.agenda hides Nothing planned and Add field and shows 3 rows of dates.
+    // FORK: Verify disabling home.agenda keeps panel height unchanged, keeps 1 row of dates, and shifts that space to notifications.
     #[test]
-    fn hiding_agenda_replaces_it_with_two_more_date_rows() {
+    fn hiding_agenda_shifts_one_row_calendar_down_for_notifications() {
         use crate::ui::tests::{screen, state, Easel};
         let easel = Easel::new();
+        let ctx = screen(1080.0);
+        let freed = 8.0 + EVENT + 8.0 + 40.0 - 4.0;
+        for count in [0, 1, 5, 40] {
+            let mut on = state();
+            on.cfg.home.calendar = true;
+            on.cfg.home.agenda = true;
+            on.month = false;
+            on.notes = notes(count);
+            on.tab = Tab::Notes;
+
+            let mut off = state();
+            off.cfg.home.calendar = true;
+            off.cfg.home.agenda = false;
+            off.month = false;
+            off.notes = notes(count);
+            off.tab = Tab::Notes;
+
+            assert_eq!(weeks(&on), 1);
+            assert_eq!(weeks(&off), 1);
+            assert_eq!(size(&off, ctx), size(&on, ctx), "panel size must not change for {count} notifications");
+
+            let (w, tall) = size(&off, ctx);
+            let out_on = easel.draw(&on, ctx, (w, tall), draw);
+            let out_off = easel.draw(&off, ctx, (w, tall), draw);
+            assert!(out_off.day.is_none(), "no agenda list when home.agenda is false");
+            assert!(!out_off.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda))), "no add-to-today field");
+
+            let days_on: Vec<_> = out_on.spots.iter().filter(|s| matches!(s.act, Act::Day(_)) && matches!(s.role, Role::Radio(_))).collect();
+            let days_off: Vec<_> = out_off.spots.iter().filter(|s| matches!(s.act, Act::Day(_)) && matches!(s.role, Role::Radio(_))).collect();
+            assert_eq!(days_off.len(), 7, "1 row x 7 days");
+            assert!((days_off[0].r.y - (days_on[0].r.y + freed)).abs() <= 0.01, "count={count}: on={} off={} freed={freed}", days_on[0].r.y, days_off[0].r.y);
+            assert!(days_off.iter().all(|s| s.r.bottom() <= tall), "calendar row must fit inside {tall}");
+
+            if count > 0 {
+                let (list_on, _) = out_on.body.unwrap();
+                let (list_off, _) = out_off.body.unwrap();
+                assert!((list_off.h - (list_on.h + freed)).abs() <= 0.01, "count={count}: list_on={} list_off={} freed={freed}", list_on.h, list_off.h);
+            }
+        }
         let mut st = state();
         st.cfg.home.calendar = true;
         st.cfg.home.agenda = false;
-        st.month = false;
-        assert_eq!(weeks(&st), 3);
-        let ctx = screen(1080.0);
-        let (w, tall) = size(&st, ctx);
-        let out = easel.draw(&st, ctx, (w, tall), draw);
-        assert!(out.day.is_none(), "no agenda list when home.agenda is false");
-        assert!(!out.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda))), "no add-to-today field");
-        let day_spots: Vec<_> = out.spots.iter().filter(|s| matches!(s.act, Act::Day(_)) && matches!(s.role, Role::Radio(_))).collect();
-        assert_eq!(day_spots.len(), 21, "3 rows x 7 days");
-        assert!(day_spots.iter().all(|s| s.r.bottom() <= tall), "all 3 rows must fit inside {tall}");
-        let bottom_gap = tall - day_spots.iter().map(|s| s.r.bottom()).fold(0.0f32, f32::max);
-        assert!((bottom_gap - PAD).abs() <= 0.5, "bottom gap {bottom_gap} should match panel padding {PAD}");
         let (mw, mh) = month_size(&st, ctx);
         let mout = easel.draw(&st, ctx, (mw, mh), month);
         assert!(!mout.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda))));
