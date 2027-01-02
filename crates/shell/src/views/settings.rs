@@ -372,7 +372,6 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.apps_on",
             "bar.floating_panels",
             "bar.size",
-            "bar.show_center_pill",
             "bar.search_icon",
             "bar.task_view_icon",
             "bar.hide",
@@ -389,6 +388,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.order",
             "bar.left",
             "bar.right",
+            "bar.show_center_pill",
             "bar.meters",
             "bar.disk",
             "bar.drive",
@@ -723,8 +723,6 @@ fn bar(l: &mut List) {
     }
     // FORK: Independent scale preset for the taskbar islands (separate from General -> Size).
     l.pick(tr("Bar size"), tr("Taskbar islands"), picks!(cfg.bar.size, bar.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
-    // FORK: Toggle the center greeting/media pill island while keeping remaining islands centred together.
-    l.toggle(tr("Show center pill"), tr("Off keeps the remaining islands centred together"), cfg.bar.show_center_pill, |c| c.bar.show_center_pill ^= true);
     // FORK: Buttons beside Start for the search and the Task View of Windows.
     l.toggle(tr("Show search icon"), tr("Opens Windows search, beside Start"), cfg.bar.search_icon, |c| c.bar.search_icon ^= true);
     l.toggle(tr("Show Task View icon"), tr("Switch between windows and desktops, beside Start"), cfg.bar.task_view_icon, |c| c.bar.task_view_icon ^= true);
@@ -764,15 +762,25 @@ fn islands(l: &mut List) {
         false => [tr("Left"), tr("Right")],
     };
     for i in Island::ALL.iter().copied() {
-        let now = cfg.bar.zone(i);
+        // FORK: Treat show_center_pill = false as Off on the Pill placement row (replaces the standalone toggle in Bar).
+        let now = if i == Island::Pill && !cfg.bar.show_center_pill { None } else { cfg.bar.zone(i) };
         let places = [(tr("Off"), None), (ends[0], Some(Zone::Left)), (tr("Middle"), Some(Zone::Middle)), (ends[1], Some(Zone::Right))];
         // The tray is there as soon as something is pinned to it.
-        let places = places.iter().filter(|p| p.1.is_some() || !i.fixed() && i != Island::Tray);
+        let places = places.iter().filter(|p| p.1.is_some() || i == Island::Pill || !i.fixed() && i != Island::Tray);
         let places: Vec<_> = places
             .map(|(name, z)| {
                 (*name, now == *z, {
                     let z = *z;
-                    Rc::new(move |c: &mut Config| c.bar.put(i, z)) as Change
+                    Rc::new(move |c: &mut Config| {
+                        if i == Island::Pill {
+                            c.bar.show_center_pill = z.is_some();
+                            if let Some(zone) = z {
+                                c.bar.put(i, Some(zone));
+                            }
+                        } else {
+                            c.bar.put(i, z);
+                        }
+                    }) as Change
                 })
             })
             .collect();
@@ -1527,5 +1535,48 @@ mod tests {
             let (section, key) = name.split_once('.').unwrap();
             assert!(!first[section][key].is_null(), "{name}");
         }
+    }
+
+    // FORK: Verify Pill placement offers Off beside Left and replaces the standalone Show center pill toggle.
+    #[test]
+    fn pill_row_has_off_option_beside_left() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let ctx = screen(1080.0);
+        let mut st = state();
+        let bar_out = easel.draw(&st, ctx, (760.0, 2000.0), |ui| body(ui, Page::Bar));
+        assert!(!bar_out.spots.iter().any(|s| s.label == tr("Show center pill")));
+
+        let islands_out = easel.draw(&st, ctx, (760.0, 2400.0), |ui| body(ui, Page::Islands));
+        let find_pill = |label: &'static str, pred: &dyn Fn(&Config) -> bool| {
+            islands_out
+                .spots
+                .iter()
+                .filter(|s| s.label == tr(label) && matches!(s.role, Role::Radio(_)))
+                .find(|s| {
+                    let Act::Set(f) = &s.act else { return false };
+                    let mut probe = st.cfg.clone();
+                    probe.bar.show_center_pill = true;
+                    f(&mut probe);
+                    pred(&probe)
+                })
+                .unwrap_or_else(|| panic!("Pill {label} option missing"))
+        };
+        let pill_off = find_pill("Off", &|c| !c.bar.show_center_pill && c.bar.zone(Island::Pill) == Some(Zone::Middle));
+        let pill_left = find_pill("Left", &|c| c.bar.show_center_pill && c.bar.zone(Island::Pill) == Some(Zone::Left));
+        let pill_right = find_pill("Right", &|c| c.bar.show_center_pill && c.bar.zone(Island::Pill) == Some(Zone::Right));
+        assert_eq!(pill_off.r.y, pill_left.r.y);
+        assert!(pill_off.r.x < pill_left.r.x, "Off should sit beside Left");
+
+        let Act::Set(set_off) = &pill_off.act else { unreachable!() };
+        st.cfg.bar.show_center_pill = true;
+        set_off(&mut st.cfg);
+        assert!(!st.cfg.bar.show_center_pill);
+        assert_eq!(st.cfg.bar.zone(Island::Pill), Some(Zone::Middle), "Off keeps the saved zone");
+
+        let Act::Set(set_right) = &pill_right.act else { unreachable!() };
+        set_right(&mut st.cfg);
+        assert!(st.cfg.bar.show_center_pill);
+        assert_eq!(st.cfg.bar.zone(Island::Pill), Some(Zone::Right));
     }
 }
